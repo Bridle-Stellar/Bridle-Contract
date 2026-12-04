@@ -685,3 +685,6 @@ mod test;
 
 #[cfg(test)]
 mod cost_report;
+
+#[cfg(test)]
+mod test_props;

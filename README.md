@@ -336,9 +336,12 @@ src/
   errors.rs   hard-failure error codes (bad config/input, not policy declines)
   events.rs   every event this contract emits, one function per event
   test.rs     behavioral tests
+  test_props.rs  seeded randomized invariant tests
+  cost_report.rs worst-case resource report (ignored by default)
 docs/
   INTERFACE.md    exact ScVal encoding of returns, events, errors
   DEPLOYMENTS.md  testnet deployments and their transaction hashes
+  COSTS.md        measured resource costs and the list limits
 ```
 
 ## Contributing

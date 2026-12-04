@@ -828,3 +828,22 @@ fn preview_fails_before_initialize() {
     let a = Address::generate(&env);
     assert!(client.try_preview_spend(&a, &a, &a, &1).is_err());
 }
+
+// ---------------------------------------------------------------------
+// Version info
+// ---------------------------------------------------------------------
+
+#[test]
+fn version_reports_the_crate_version_and_interface_revision() {
+    let env = Env::default();
+    // Works before initialize: off-chain code checks it first.
+    let contract_id = env.register(BridleContract, ());
+    let client = BridleContractClient::new(&env, &contract_id);
+
+    assert_eq!(
+        client.version(),
+        soroban_sdk::String::from_str(&env, env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(client.supported_interface(), 2);
+    assert_eq!(client.supported_interface(), crate::INTERFACE_VERSION);
+}

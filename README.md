@@ -3,19 +3,32 @@
 [![CI](https://github.com/Bridle-Stellar/Bridle-Contract/actions/workflows/ci.yml/badge.svg)](https://github.com/Bridle-Stellar/Bridle-Contract/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Testnet](https://img.shields.io/badge/testnet-deployed-brightgreen.svg)](docs/DEPLOYMENTS.md)
+[![Status](https://img.shields.io/badge/status-testnet%20only%2C%20unaudited-orange.svg)](docs/THREAT_MODEL.md)
 
-The on-chain policy-enforcement layer of **Bridle**. Bridle lets a human
-("the owner") set spending guardrails for an autonomous AI agent's
-Stellar wallet; this Soroban contract is the source of truth for those
-guardrails. A separate off-chain relayer (not part of this repo) calls
-`check_and_record_spend` before forwarding any agent payment, and must
-treat a rejection as a hard stop.
+> **Status: testnet only, unaudited.** Don't use it to guard real funds.
+> Read the [threat model](docs/THREAT_MODEL.md) for what it does and
+> doesn't protect against.
+
+The on-chain policy layer of **Bridle**. Bridle lets a human ("the owner")
+set spending guardrails for an autonomous AI agent's Stellar wallet; this
+Soroban contract is the source of truth for those guardrails. A separate
+off-chain relayer (not part of this repo) calls `check_and_record_spend`
+before forwarding any agent payment, and must treat a rejection as a hard
+stop.
 
 Think of it as a programmable allowance: the owner sets a daily spend
-cap, a per-call maximum, and a merchant allowlist once; the contract
-enforces them on every subsequent spend attempt, with no code path that
-lets the agent — or a compromised relayer — change the rules or spend
+cap, a per-call maximum, and a merchant allowlist; the contract decides
+every spend request against them and records the result on-chain. No code
+path lets the agent or the relayer change the rules or get an approval
 past them.
+
+**What it does not do:** it holds no funds and doesn't move them. The
+payment is a separate token transfer that the relayer submits only after
+an approval. So the policy stops a payment only if the payment path asks
+this contract first. A relayer that skips the check, an x402 facilitator
+that settles on its own, or a stolen agent key signing transfers directly
+all bypass it. See
+[what is enforced vs what is recorded](docs/THREAT_MODEL.md#4-what-is-enforced-vs-what-is-recorded).
 
 This repo is **only** the contract. There's no UI, no relayer/backend
 service, and no token custody here — see [Non-goals](#non-goals) below.
@@ -30,7 +43,27 @@ is gone. Bridle is parental controls for that wallet. The owner decides
 how much the agent can spend per day and per payment, who it is allowed
 to pay, and can freeze it with one switch. Those rules live on-chain in
 this contract, so neither the agent nor the service relaying its payments
-can quietly change them.
+can quietly change them, and every decision leaves a public record.
+
+## How Bridle differs
+
+Other Stellar projects work on related problems, for example REAPP and
+Policywright, and OpenZeppelin's smart-account policies (spending limit,
+recipient guard). Bridle is narrower. It focuses on:
+
+- **Running limits an owner understands:** a per-call max plus a daily cap
+  that resets at 00:00 UTC, checked together on every request.
+- **A kill switch** that blocks everything on the next call, and an
+  allowlist of merchants.
+- **Owner-first control:** one owner key controls every rule; agents can
+  only ask, and a two-step, expiring ownership transfer protects the owner
+  role.
+- **A record of every decision,** rejections included, as on-chain events
+  a dashboard can show.
+
+It doesn't yet enforce the policy inside the wallet itself (see the
+status note above). Doing that as an OpenZeppelin smart-account policy is
+the planned next step.
 
 ## How it fits together
 
@@ -38,7 +71,7 @@ Bridle is three repos. This one holds the rules; the other two use them.
 
 | Part | Repo | Stack | Role |
 |---|---|---|---|
-| **Contract** | [Bridle-Contract](https://github.com/Bridle-Stellar/Bridle-Contract) (this repo) | Rust, Soroban | Stores the owner's policy and is the final authority on every spend. |
+| **Contract** | [Bridle-Contract](https://github.com/Bridle-Stellar/Bridle-Contract) (this repo) | Rust, Soroban | Stores the owner's policy and decides every spend request the Backend sends it. |
 | **Backend** | [Bridle-Backend](https://github.com/Bridle-Stellar/Bridle-Backend) | Python | Relayer between the agent and the merchant. Asks this contract before forwarding any payment, and ships a client SDK for agents. |
 | **Frontend** | [Bridle-Frontend](https://github.com/Bridle-Stellar/Bridle-Frontend) | TypeScript | Owner dashboard. Shows spend and history, and edits policy with Freighter-signed transactions. |
 
@@ -49,13 +82,28 @@ agent ──signs request──▶ Backend ──check_and_record_spend──▶
                             │                                   │
                             │◀──── Approved / Rejected(reason) ─┘  (+ spend_* event)
                             │
-              Approved ─▶ forwards SEP-41 transfer to the merchant
-              Rejected ─▶ stops; nothing moves
+              Approved ─▶ submits the SEP-41 transfer to the merchant (a second transaction)
+              Rejected ─▶ stops; the Backend does not submit the transfer
 ```
+
+The check and the transfer are two transactions. The contract can't see
+or stop the second one; the Backend is trusted to submit it only after
+`Approved`.
 
 The owner changes rules from the Frontend, which builds the transaction
 through the Backend and has the owner sign it. Only the owner's
 signature can change policy.
+
+### Compatibility
+
+Only cells checked against the other repos are filled in. Neither the
+Backend nor the Frontend has tagged releases yet, so they are identified by
+commit.
+
+| Contract | `supported_interface()` | Backend | Frontend | Testnet contract ID |
+|---|---|---|---|---|
+| v0.1.0 | — (function absent = 1) | `main` at `8b39b64` (2026-12-04) references this contract | not verified | `CAICNEKY4YT7M2K56RTI47WBFAUE2KZRKHZIYPFPQWGB23DDERZJVUK5` |
+| v0.2.0 | 2 | not yet updated | not yet updated | `CB37KG4IANPFXWKGP47LX5Y64P7PK6YY7IO4I6423E65ETTFRS6APTPU` |
 
 **On-chain proof:** the contract is deployed on Stellar testnet. The
 contract ID and the transaction hashes for an approved spend, an over-cap
@@ -68,16 +116,19 @@ rejection, and a kill-switch toggle are in
   one UTC calendar day.
 - **Per-call maximum** — the largest single payment allowed, independent
   of remaining daily budget.
-- **Merchant allowlist** (up to 50 destinations) — spends to a destination not explicitly approved
-  by the owner are rejected. Each entry carries a `category` tag (e.g.
-  `compute`, `data`, `api`) for future category-based rules; v1 only
-  checks allowlist membership.
+- **Merchant allowlist** (up to 50 destinations) — spends to a
+  destination not explicitly approved by the owner are rejected. Each
+  entry carries a `category` tag (e.g. `compute`, `data`, `api`). The tag
+  is **reserved, not enforced in v0.x**: only allowlist membership is
+  checked.
 - **Kill switch** — a boolean the owner can flip to instantly block every
   spend, regardless of every other setting, and flip back to resume.
 
 All four are checked on every call to `check_and_record_spend`, which is
 the *only* function that can move the daily spend counter — there is no
-other code path that writes it.
+other code path that writes it. "Enforces" here means the contract's
+decision. Whether a payment actually follows that decision depends on the
+payment path, as described in the status note at the top.
 
 ## Auth model
 
@@ -95,15 +146,16 @@ itself requested precisely this spend. The relayer submits the
 transaction and supplies that authorization entry but cannot fabricate
 one, alter its arguments, or reuse it for a different spend.
 
-This means **a compromised relayer cannot approve a spend the agent never
-signed off on** — the reason this guardrail lives on-chain instead of
-purely in the relayer's backend. What the relayer *is* trusted for:
-choosing which agent+destination+token+amount to construct and ask the
-agent to sign, and submitting the resulting transaction. It cannot bypass
-the owner's caps, allowlist, or kill switch, because those are enforced
-here regardless of who submits the call. If the agent's key itself is
-compromised, this contract's guardrails — the daily cap, the per-call
-max, the allowlist — are the intended last line of defense.
+This means **a compromised relayer cannot get an approval the agent never
+signed off on, or one the policy forbids**, because the decision is made
+here regardless of who submits the call. What the relayer *is* trusted
+for: choosing which agent+destination+token+amount to ask the agent to
+sign, and submitting the transfer only after an approval. A compromised
+relayer can still submit a transfer that the agent signed without asking
+this contract, and a stolen agent key can sign transfers directly. This
+contract can't prevent either (see the
+[threat model](docs/THREAT_MODEL.md), scenarios S1 and S2); it bounds
+what goes through Bridle and leaves a public record of every decision.
 
 We did not need a weaker v1 fallback here: requiring
 `agent.require_auth()` is the standard, idiomatic way to authorize a
@@ -141,9 +193,9 @@ as a dependency, for two reasons:
    Using it means adopting that whole account architecture, not just a
    spend check, for a contract that only needs a single owner and a
    small, fixed agent set.
-2. Its limit is a **rolling ledger-window** total, with no concept of a
-   merchant allowlist, a per-call max, or a kill switch — three of
-   Bridle's four guardrails.
+2. Its limit is a **rolling ledger-window** total. A per-call max and a
+   kill switch aren't part of it. (OpenZeppelin has since added a
+   separate `recipient_guard` policy, an allowlist of transfer recipients.)
 
 What *was* carried over from it: the pattern of tracking a running spend
 total against a window and rolling it over lazily on read rather than
@@ -165,6 +217,7 @@ examples from testnet, is in [docs/INTERFACE.md](docs/INTERFACE.md).
 | `preview_spend(agent, destination, token, amount) -> SpendOutcome` | anyone | Same decision as `check_and_record_spend` would make now, with no writes, events or auth. |
 | `get_policy() -> PolicySnapshot` | anyone | Owner, agents, token, caps, kill switch, full allowlist. |
 | `get_spend_status() -> SpendStatus` | anyone | Today's spend so far and remaining budget. |
+| `version() -> String`, `supported_interface() -> u32` | anyone | Build version and interface revision, for compatibility checks. |
 | `update_daily_cap(new_cap)` | owner | Changes the daily cap. |
 | `update_per_call_max(new_max)` | owner | Changes the per-call max. |
 | `add_allowlist_entry(destination, category)` | owner | Approves a destination (up to 50 in total). |
@@ -335,9 +388,14 @@ src/
   errors.rs   hard-failure error codes (bad config/input, not policy declines)
   events.rs   every event this contract emits, one function per event
   test.rs     behavioral tests
+  test_props.rs  seeded randomized invariant tests
+  cost_report.rs worst-case resource report (ignored by default)
 docs/
   INTERFACE.md    exact ScVal encoding of returns, events, errors
+  THREAT_MODEL.md actors, trust boundaries, STRIDE, enforced vs recorded
   DEPLOYMENTS.md  testnet deployments and their transaction hashes
+  COSTS.md        measured resource costs and the list limits
+  BUILD_VERIFICATION.md  how to check a deployed wasm against this source
 ```
 
 ## Contributing

@@ -162,6 +162,7 @@ examples from testnet, is in [docs/INTERFACE.md](docs/INTERFACE.md).
 |---|---|---|
 | `initialize(owner, agent, token, daily_cap, per_call_max)` | owner (once) | Sets up the contract. Kill switch starts off, allowlist starts empty. |
 | `check_and_record_spend(agent, destination, token, amount) -> SpendOutcome` | agent | The only function that evaluates and records a spend. |
+| `preview_spend(agent, destination, token, amount) -> SpendOutcome` | anyone | Same decision as `check_and_record_spend` would make now, with no writes, events or auth. |
 | `get_policy() -> PolicySnapshot` | anyone | Owner, agents, token, caps, kill switch, full allowlist. |
 | `get_spend_status() -> SpendStatus` | anyone | Today's spend so far and remaining budget. |
 | `update_daily_cap(new_cap)` | owner | Changes the daily cap. |

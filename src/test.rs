@@ -679,3 +679,152 @@ fn transfer_proposal_event_carries_the_expiry_ledger() {
     let last = events.events().last().unwrap().clone();
     assert_eq!(last, expected.to_xdr(&s.env, &s.client.address));
 }
+
+// ---------------------------------------------------------------------
+// preview_spend
+// ---------------------------------------------------------------------
+
+/// Preview a spend, check it changed nothing, then make the real call and
+/// check both returned the same outcome. Returns that outcome.
+fn preview_then_spend(
+    s: &Setup,
+    agent: &Address,
+    destination: &Address,
+    token: &Address,
+    amount: i128,
+) -> SpendOutcome {
+    use soroban_sdk::testutils::Events as _;
+
+    let before = s.client.get_spend_status();
+    let ttl_before = instance_ttl(s);
+
+    let preview = s.client.preview_spend(agent, destination, token, &amount);
+    assert!(
+        s.env.events().all().events().is_empty(),
+        "preview_spend must not emit events"
+    );
+    let after = s.client.get_spend_status();
+    assert_eq!(after.spent_today, before.spent_today);
+    assert_eq!(after.period_start, before.period_start);
+    assert_eq!(instance_ttl(s), ttl_before);
+
+    let actual = s
+        .client
+        .check_and_record_spend(agent, destination, token, &amount);
+    // The real call always emits exactly one spend_* event, which shows
+    // the empty-events check above is not vacuous.
+    assert_eq!(s.env.events().all().events().len(), 1);
+    assert_eq!(preview, actual);
+    actual
+}
+
+#[test]
+fn preview_matches_the_real_decision_for_every_outcome() {
+    let s = setup();
+    let stranger = Address::generate(&s.env);
+    let other_token = Address::generate(&s.env);
+
+    // Approved.
+    assert!(matches!(
+        preview_then_spend(&s, &s.agent, &s.destination, &s.token, 300),
+        SpendOutcome::Approved(_)
+    ));
+    // Each rejection reason.
+    let cases = [
+        (
+            s.agent.clone(),
+            s.destination.clone(),
+            s.token.clone(),
+            0,
+            RejectReason::InvalidAmount,
+        ),
+        (
+            stranger.clone(),
+            s.destination.clone(),
+            s.token.clone(),
+            1,
+            RejectReason::UnknownAgent,
+        ),
+        (
+            s.agent.clone(),
+            s.destination.clone(),
+            other_token,
+            1,
+            RejectReason::WrongToken,
+        ),
+        (
+            s.agent.clone(),
+            stranger.clone(),
+            s.token.clone(),
+            1,
+            RejectReason::DestinationNotAllowed,
+        ),
+        (
+            s.agent.clone(),
+            s.destination.clone(),
+            s.token.clone(),
+            301,
+            RejectReason::ExceedsPerCallMax,
+        ),
+    ];
+    for (agent, dest, token, amount, reason) in cases {
+        assert_eq!(
+            preview_then_spend(&s, &agent, &dest, &token, amount),
+            SpendOutcome::Rejected(reason)
+        );
+    }
+
+    // Fill up the day, then go one over.
+    preview_then_spend(&s, &s.agent, &s.destination, &s.token, 300);
+    preview_then_spend(&s, &s.agent, &s.destination, &s.token, 300);
+    assert_eq!(
+        preview_then_spend(&s, &s.agent, &s.destination, &s.token, 101),
+        SpendOutcome::Rejected(RejectReason::ExceedsDailyCap)
+    );
+    // Exactly to the cap is still fine.
+    assert!(matches!(
+        preview_then_spend(&s, &s.agent, &s.destination, &s.token, 100),
+        SpendOutcome::Approved(_)
+    ));
+
+    s.client.set_kill_switch(&true);
+    assert_eq!(
+        preview_then_spend(&s, &s.agent, &s.destination, &s.token, 1),
+        SpendOutcome::Rejected(RejectReason::KillSwitchActive)
+    );
+}
+
+#[test]
+fn preview_sees_the_day_rollover_without_writing_it() {
+    let s = setup();
+    s.client
+        .check_and_record_spend(&s.agent, &s.destination, &s.token, &300);
+    s.env.ledger().set_timestamp(11 * DAY);
+
+    let preview = s
+        .client
+        .preview_spend(&s.agent, &s.destination, &s.token, &300);
+    match preview {
+        SpendOutcome::Approved(r) => assert_eq!(r.spent_today, 300),
+        other => panic!("expected approval, got {:?}", other),
+    }
+}
+
+#[test]
+fn preview_needs_no_auth() {
+    let s = setup();
+    s.env.set_auths(&[]);
+    let outcome = s
+        .client
+        .preview_spend(&s.agent, &s.destination, &s.token, &10);
+    assert!(matches!(outcome, SpendOutcome::Approved(_)));
+}
+
+#[test]
+fn preview_fails_before_initialize() {
+    let env = Env::default();
+    let contract_id = env.register(BridleContract, ());
+    let client = BridleContractClient::new(&env, &contract_id);
+    let a = Address::generate(&env);
+    assert!(client.try_preview_spend(&a, &a, &a, &1).is_err());
+}

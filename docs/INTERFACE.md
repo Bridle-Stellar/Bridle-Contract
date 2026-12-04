@@ -45,6 +45,7 @@ These are how soroban-sdk maps the Rust types in this contract onto
 |---|---|---|
 | `initialize` | `owner: Address, agent: Address, token: Address, daily_cap: i128, per_call_max: i128` | `()` |
 | `check_and_record_spend` | `agent: Address, destination: Address, token: Address, amount: i128` | `SpendOutcome` |
+| `preview_spend` | `agent: Address, destination: Address, token: Address, amount: i128` | `SpendOutcome` |
 | `get_policy` | none | `PolicySnapshot` |
 | `get_spend_status` | none | `SpendStatus` |
 | `update_daily_cap` | `new_cap: i128` | `()` |
@@ -60,6 +61,17 @@ These are how soroban-sdk maps the Rust types in this contract onto
 | `extend_ttl` | none | `()` |
 
 `()` is `ScVal::Void` on the wire.
+
+### `preview_spend`
+
+A read-only dry run of `check_and_record_spend`. It takes the same
+arguments and returns the same `SpendOutcome` type, encoded identically
+(see below), so one decoder handles both. It requires no authorization,
+writes nothing, emits no event and does not extend the TTL; call it with
+`simulateTransaction`. Both functions run the same internal rule function
+(`evaluate_spend` in `src/lib.rs`), so for the same ledger state they
+return the same outcome. The result is advisory: state can change before
+the signed spend lands, and preview does not check the agent's signature.
 
 ### Storage TTL
 

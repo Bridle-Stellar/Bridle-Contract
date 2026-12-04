@@ -219,50 +219,49 @@ impl BridleContract {
         // is still activity, and it keeps the guardrails reachable.
         storage::bump(&env);
 
-        let policy = storage::get_policy(&env);
-        let now = env.ledger().timestamp();
-        let state = effective_spend_state(now, &storage::get_spend_state(&env));
-
-        let reason = if amount <= 0 {
-            Some(RejectReason::InvalidAmount)
-        } else if !storage::get_agents(&env).contains(&agent) {
-            Some(RejectReason::UnknownAgent)
-        } else if policy.kill_switch {
-            Some(RejectReason::KillSwitchActive)
-        } else if token != policy.token {
-            Some(RejectReason::WrongToken)
-        } else if !is_allowed(&env, &destination) {
-            Some(RejectReason::DestinationNotAllowed)
-        } else if amount > policy.per_call_max {
-            Some(RejectReason::ExceedsPerCallMax)
-        } else if state.spent_today + amount > policy.daily_cap {
-            Some(RejectReason::ExceedsDailyCap)
-        } else {
-            None
-        };
-
-        match reason {
-            Some(reason) => {
+        let eval = evaluate_spend(&env, &agent, &destination, &token, amount);
+        match eval.outcome {
+            SpendOutcome::Rejected(reason) => {
                 events::spend_rejected(&env, &agent, &destination, &token, amount, reason);
-                SpendOutcome::Rejected(reason)
             }
-            None => {
-                let spent_today = state.spent_today + amount;
+            SpendOutcome::Approved(ref receipt) => {
                 storage::set_spend_state(
                     &env,
                     &SpendState {
-                        period_start: state.period_start,
-                        spent_today,
+                        period_start: eval.period_start,
+                        spent_today: receipt.spent_today,
                     },
                 );
-                let receipt = SpendReceipt {
-                    spent_today,
-                    remaining_today: policy.daily_cap - spent_today,
-                };
-                events::spend_approved(&env, &agent, &destination, &token, amount, &receipt);
-                SpendOutcome::Approved(receipt)
+                events::spend_approved(&env, &agent, &destination, &token, amount, receipt);
             }
         }
+        eval.outcome
+    }
+
+    /// Dry run of [`Self::check_and_record_spend`]: returns the exact
+    /// [`SpendOutcome`] that call would return right now for the same
+    /// arguments, but writes nothing, emits no event, extends no TTL and
+    /// requires no authorization. Both functions run the same internal
+    /// rule function, so they cannot disagree.
+    ///
+    /// Use it to show "would this be approved?" in a dashboard or SDK
+    /// before asking the agent to sign. It is advisory only: the real
+    /// decision is the one `check_and_record_spend` makes when the signed
+    /// transaction lands, and policy or today's spend can change in
+    /// between. It also does not check that `agent` can produce a valid
+    /// signature; only the real call does that.
+    ///
+    /// # Panics
+    /// - If the contract has not been initialized ([`Error::NotInitialized`]).
+    pub fn preview_spend(
+        env: Env,
+        agent: Address,
+        destination: Address,
+        token: Address,
+        amount: i128,
+    ) -> SpendOutcome {
+        storage::require_initialized(&env);
+        evaluate_spend(&env, &agent, &destination, &token, amount).outcome
     }
 
     // ---------------------------------------------------------------
@@ -588,6 +587,69 @@ impl BridleContract {
 fn require_positive(env: &Env, amount: i128) {
     if amount <= 0 {
         panic_with_error!(env, Error::NonPositiveAmount);
+    }
+}
+
+/// Result of applying the spend rules, before anything is persisted.
+struct SpendEvaluation {
+    outcome: SpendOutcome,
+    /// Start of the UTC day the evaluation was made against (already
+    /// rolled over if the stored counter belongs to an earlier day).
+    period_start: u64,
+}
+
+/// The single implementation of Bridle's spend rules. Pure with respect
+/// to contract state: it only reads. `check_and_record_spend` persists and
+/// emits based on its result; `preview_spend` just returns it.
+///
+/// Checks run in this order and the first failure wins:
+/// `InvalidAmount`, `UnknownAgent`, `KillSwitchActive`, `WrongToken`,
+/// `DestinationNotAllowed`, `ExceedsPerCallMax`, `ExceedsDailyCap`.
+fn evaluate_spend(
+    env: &Env,
+    agent: &Address,
+    destination: &Address,
+    token: &Address,
+    amount: i128,
+) -> SpendEvaluation {
+    let policy = storage::get_policy(env);
+    let now = env.ledger().timestamp();
+    let state = effective_spend_state(now, &storage::get_spend_state(env));
+
+    // `None` only if the sum overflows i128, which can only happen with
+    // absurd owner-set caps; treat it as over the cap rather than trap.
+    let spent_after = state.spent_today.checked_add(amount);
+
+    let reason = if amount <= 0 {
+        Some(RejectReason::InvalidAmount)
+    } else if !storage::get_agents(env).contains(agent) {
+        Some(RejectReason::UnknownAgent)
+    } else if policy.kill_switch {
+        Some(RejectReason::KillSwitchActive)
+    } else if *token != policy.token {
+        Some(RejectReason::WrongToken)
+    } else if !is_allowed(env, destination) {
+        Some(RejectReason::DestinationNotAllowed)
+    } else if amount > policy.per_call_max {
+        Some(RejectReason::ExceedsPerCallMax)
+    } else if spent_after.is_none_or(|s| s > policy.daily_cap) {
+        Some(RejectReason::ExceedsDailyCap)
+    } else {
+        None
+    };
+
+    let outcome = match (reason, spent_after) {
+        (None, Some(spent_today)) => SpendOutcome::Approved(SpendReceipt {
+            spent_today,
+            remaining_today: policy.daily_cap - spent_today,
+        }),
+        (Some(reason), _) => SpendOutcome::Rejected(reason),
+        // Unreachable: `spent_after == None` always yields a reason above.
+        (None, None) => SpendOutcome::Rejected(RejectReason::ExceedsDailyCap),
+    };
+    SpendEvaluation {
+        outcome,
+        period_start: state.period_start,
     }
 }
 

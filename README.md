@@ -393,6 +393,7 @@ src/
 docs/
   INTERFACE.md    exact ScVal encoding of returns, events, errors
   THREAT_MODEL.md actors, trust boundaries, STRIDE, enforced vs recorded
+  AUDIT_READINESS.md scope, invariants, limitations, Audit Bank checklist
   DEPLOYMENTS.md  testnet deployments and their transaction hashes
   COSTS.md        measured resource costs and the list limits
   BUILD_VERIFICATION.md  how to check a deployed wasm against this source

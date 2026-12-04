@@ -165,6 +165,7 @@ examples from testnet, is in [docs/INTERFACE.md](docs/INTERFACE.md).
 | `preview_spend(agent, destination, token, amount) -> SpendOutcome` | anyone | Same decision as `check_and_record_spend` would make now, with no writes, events or auth. |
 | `get_policy() -> PolicySnapshot` | anyone | Owner, agents, token, caps, kill switch, full allowlist. |
 | `get_spend_status() -> SpendStatus` | anyone | Today's spend so far and remaining budget. |
+| `version() -> String`, `supported_interface() -> u32` | anyone | Build version and interface revision, for compatibility checks. |
 | `update_daily_cap(new_cap)` | owner | Changes the daily cap. |
 | `update_per_call_max(new_max)` | owner | Changes the per-call max. |
 | `add_allowlist_entry(destination, category)` | owner | Approves a destination (up to 50 in total). |

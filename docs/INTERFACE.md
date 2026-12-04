@@ -48,6 +48,8 @@ These are how soroban-sdk maps the Rust types in this contract onto
 | `preview_spend` | `agent: Address, destination: Address, token: Address, amount: i128` | `SpendOutcome` |
 | `get_policy` | none | `PolicySnapshot` |
 | `get_spend_status` | none | `SpendStatus` |
+| `version` | none | `String` (e.g. `"0.2.0"`) |
+| `supported_interface` | none | `u32` (`2` for v0.2.0) |
 | `update_daily_cap` | `new_cap: i128` | `()` |
 | `update_per_call_max` | `new_max: i128` | `()` |
 | `add_allowlist_entry` | `destination: Address, category: Symbol` | `()` |
@@ -61,6 +63,16 @@ These are how soroban-sdk maps the Rust types in this contract onto
 | `extend_ttl` | none | `()` |
 
 `()` is `ScVal::Void` on the wire.
+
+### Version checks
+
+`version()` returns the crate version from `Cargo.toml` as an `ScString`.
+`supported_interface()` returns an integer revision that changes only when
+a signature, type, event or error code changes: `2` for v0.2.0. v0.1.0 has
+neither function, so a call that fails because the function doesn't exist
+means revision `1`. Both work before `initialize` and need no auth.
+Off-chain code should refuse to build transactions for a revision it
+doesn't know.
 
 ### `preview_spend`
 

@@ -101,7 +101,10 @@ mod events;
 mod policy;
 mod storage;
 
-use soroban_sdk::{contract, contractimpl, panic_with_error, Address, Env, Symbol, Vec};
+use soroban_sdk::{contract, contractimpl, panic_with_error, Address, Env, String, Symbol, Vec};
+
+/// Interface revision reported by `supported_interface`. See its docs.
+pub const INTERFACE_VERSION: u32 = 2;
 
 use errors::Error;
 use policy::{
@@ -302,6 +305,24 @@ impl BridleContract {
             remaining_today: policy.daily_cap - state.spent_today,
             daily_cap: policy.daily_cap,
         }
+    }
+
+    /// The crate version this wasm was built from, e.g. `"0.2.0"`. Taken
+    /// from `Cargo.toml` at compile time.
+    pub fn version(env: Env) -> String {
+        String::from_str(&env, env!("CARGO_PKG_VERSION"))
+    }
+
+    /// The on-chain interface revision, as a plain integer. Off-chain code
+    /// (Backend, SDK, Frontend) should compare this against the revision
+    /// it was written for before building or signing transactions.
+    ///
+    /// It is bumped only when a function signature, `#[contracttype]`,
+    /// event shape or error code changes, so a patch release that keeps
+    /// the interface keeps the number. `1` was v0.1.0 (which had no such
+    /// function: a missing function means revision 1); `2` is v0.2.0.
+    pub fn supported_interface(_env: Env) -> u32 {
+        INTERFACE_VERSION
     }
 
     // ---------------------------------------------------------------

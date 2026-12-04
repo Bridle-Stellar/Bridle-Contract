@@ -14,8 +14,11 @@ It's taken from two sources, not written from memory:
    ```
 
 2. **Real values read back from the testnet deployment** in
-   [DEPLOYMENTS.md](DEPLOYMENTS.md) (contract
-   `CAICNEKY4YT7M2K56RTI47WBFAUE2KZRKHZIYPFPQWGB23DDERZJVUK5`), via Soroban
+   [DEPLOYMENTS.md](DEPLOYMENTS.md): v0.1.0 contract
+   `CAICNEKY4YT7M2K56RTI47WBFAUE2KZRKHZIYPFPQWGB23DDERZJVUK5` for most
+   examples (their shapes are unchanged in v0.2.0), and v0.2.0 contract
+   `CB37KG4IANPFXWKGP47LX5Y64P7PK6YY7IO4I6423E65ETTFRS6APTPU` for the
+   ownership events, which changed. Read via Soroban
    RPC `getTransaction`, `simulateTransaction` and `getEvents` with
    `"xdrFormat": "json"`. The JSON below is the stellar-xdr JSON form of
    each `ScVal`.
@@ -375,11 +378,35 @@ encoding, a one-element vec, not a bare symbol:
 "value": {"map": [{"key": {"symbol": "category"}, "val": {"symbol": "compute"}}]}
 ```
 
+**`ownership_transfer_proposed`** (v0.2.0 contract, ledger 6074308). Note
+the new `expires_at_ledger` (`u32`), which sorts before `pending_owner`:
+
+```json
+"topic": [
+  {"symbol": "ownership_transfer_proposed"},
+  {"address": "GD4IDHGFDQAOSFCXLXAK5FDNI5GHKLDZJEEC6Z7O5J5IMP3G5ATJ6OX4"}
+],
+"value": {"map": [
+  {"key": {"symbol": "expires_at_ledger"}, "val": {"u32": 6195268}},
+  {"key": {"symbol": "pending_owner"},     "val": {"address": "GD57XJTA237YNXWO6N3PAJKLZPIDKV77OJK7OCCFHVOZAOC6WQJ5OMDP"}}
+]}
+```
+
+**`ownership_transfer_cancelled`** (v0.2.0 contract, ledger 6074309):
+
+```json
+"topic": [
+  {"symbol": "ownership_transfer_cancelled"},
+  {"address": "GD4IDHGFDQAOSFCXLXAK5FDNI5GHKLDZJEEC6Z7O5J5IMP3G5ATJ6OX4"}
+],
+"value": {"map": [
+  {"key": {"symbol": "pending_owner"}, "val": {"address": "GD57XJTA237YNXWO6N3PAJKLZPIDKV77OJK7OCCFHVOZAOC6WQJ5OMDP"}}
+]}
+```
+
 The remaining events (`daily_cap_updated`, `per_call_max_updated`,
 `allowlist_entry_removed`, `agent_added`, `agent_removed`,
-`ownership_transfer_proposed`, `ownership_transfer_cancelled`,
-`ownership_transferred`) haven't been emitted
-on testnet yet. Their shapes above come from the spec. A worked example of
+`ownership_transferred`) haven't been emitted on testnet yet. Their shapes above come from the spec. A worked example of
 each is tracked as a separate docs issue.
 
 ### Filtering

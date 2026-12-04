@@ -103,7 +103,7 @@ commit.
 | Contract | `supported_interface()` | Backend | Frontend | Testnet contract ID |
 |---|---|---|---|---|
 | v0.1.0 | — (function absent = 1) | `main` at `8b39b64` (2026-12-04) references this contract | not verified | `CAICNEKY4YT7M2K56RTI47WBFAUE2KZRKHZIYPFPQWGB23DDERZJVUK5` |
-| v0.2.0 | 2 | not yet updated | not yet updated | see [DEPLOYMENTS.md](docs/DEPLOYMENTS.md) |
+| v0.2.0 | 2 | not yet updated | not yet updated | `CB37KG4IANPFXWKGP47LX5Y64P7PK6YY7IO4I6423E65ETTFRS6APTPU` |
 
 **On-chain proof:** the contract is deployed on Stellar testnet. The
 contract ID and the transaction hashes for an approved spend, an over-cap

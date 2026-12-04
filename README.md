@@ -63,7 +63,7 @@ recipient guard). Bridle is narrower. It focuses on:
 
 It doesn't yet enforce the policy inside the wallet itself (see the
 status note above). Doing that as an OpenZeppelin smart-account policy is
-the planned next step.
+the planned next step; see the [design notes](docs/OZ_POLICY_DESIGN.md).
 
 ## How it fits together
 
@@ -195,7 +195,8 @@ as a dependency, for two reasons:
    small, fixed agent set.
 2. Its limit is a **rolling ledger-window** total. A per-call max and a
    kill switch aren't part of it. (OpenZeppelin has since added a
-   separate `recipient_guard` policy, an allowlist of transfer recipients.)
+   separate `recipient_guard` policy, an allowlist of transfer recipients;
+   see [docs/OZ_POLICY_DESIGN.md](docs/OZ_POLICY_DESIGN.md).)
 
 What *was* carried over from it: the pattern of tracking a running spend
 total against a window and rolling it over lazily on read rather than
@@ -394,6 +395,7 @@ docs/
   INTERFACE.md    exact ScVal encoding of returns, events, errors
   THREAT_MODEL.md actors, trust boundaries, STRIDE, enforced vs recorded
   AUDIT_READINESS.md scope, invariants, limitations, Audit Bank checklist
+  OZ_POLICY_DESIGN.md design notes for an OpenZeppelin smart-account policy
   DEPLOYMENTS.md  testnet deployments and their transaction hashes
   COSTS.md        measured resource costs and the list limits
   BUILD_VERIFICATION.md  how to check a deployed wasm against this source

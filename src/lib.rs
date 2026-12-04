@@ -108,7 +108,7 @@ use policy::{
     day_start, effective_spend_state, PolicySnapshot, RejectReason, SpendOutcome, SpendReceipt,
     SpendStatus,
 };
-use storage::{AllowlistEntry, Policy, SpendState};
+use storage::{AllowlistEntry, PendingOwnership, Policy, SpendState};
 
 #[contract]
 pub struct BridleContract;
@@ -509,6 +509,14 @@ impl BridleContract {
     /// mistyped or unreachable address can't accidentally lock the
     /// contract's policy controls forever.
     ///
+    /// The proposal expires after
+    /// [`storage::OWNERSHIP_TRANSFER_EXPIRY_LEDGERS`] ledgers (about 7
+    /// days). A pending transfer that nobody claims would otherwise sit
+    /// there indefinitely, and if the proposed key later leaked, whoever
+    /// held it could take over the contract. Proposing again replaces any
+    /// earlier proposal and restarts the clock; the owner can also withdraw
+    /// it with [`Self::cancel_ownership_transfer`].
+    ///
     /// # Panics
     /// - If not called with the current owner's authorization.
     pub fn transfer_ownership(env: Env, new_owner: Address) {
@@ -516,8 +524,38 @@ impl BridleContract {
         owner.require_auth();
         storage::bump(&env);
 
-        storage::set_pending_owner(&env, &new_owner);
-        events::ownership_transfer_proposed(&env, &owner, &new_owner);
+        let expires_at_ledger = env
+            .ledger()
+            .sequence()
+            .saturating_add(storage::OWNERSHIP_TRANSFER_EXPIRY_LEDGERS);
+        storage::set_pending_owner(
+            &env,
+            &PendingOwnership {
+                new_owner: new_owner.clone(),
+                expires_at_ledger,
+            },
+        );
+        events::ownership_transfer_proposed(&env, &owner, &new_owner, expires_at_ledger);
+    }
+
+    /// Withdraw a pending ownership transfer. Works whether or not the
+    /// proposal has already expired, so a stale entry can always be
+    /// cleared.
+    ///
+    /// # Panics
+    /// - If not called with the current owner's authorization.
+    /// - If no transfer is pending ([`Error::NoPendingOwner`]).
+    pub fn cancel_ownership_transfer(env: Env) {
+        let owner = storage::get_owner(&env);
+        owner.require_auth();
+        storage::bump(&env);
+
+        let pending = match storage::get_pending_owner(&env) {
+            Some(pending) => pending,
+            None => panic_with_error!(&env, Error::NoPendingOwner),
+        };
+        storage::clear_pending_owner(&env);
+        events::ownership_transfer_cancelled(&env, &owner, &pending.new_owner);
     }
 
     /// Step 2 of ownership transfer: the proposed owner claims it. Only
@@ -526,6 +564,7 @@ impl BridleContract {
     ///
     /// # Panics
     /// - If no transfer is pending ([`Error::NoPendingOwner`]).
+    /// - If the proposal has expired ([`Error::PendingOwnerExpired`]).
     /// - If not called with the pending owner's authorization (calling as
     ///   the outgoing owner, or anyone else, fails here).
     pub fn accept_ownership(env: Env) {
@@ -533,13 +572,16 @@ impl BridleContract {
             Some(pending) => pending,
             None => panic_with_error!(&env, Error::NoPendingOwner),
         };
-        pending.require_auth();
+        if env.ledger().sequence() > pending.expires_at_ledger {
+            panic_with_error!(&env, Error::PendingOwnerExpired);
+        }
+        pending.new_owner.require_auth();
         storage::bump(&env);
 
         let previous_owner = storage::get_owner(&env);
-        storage::set_owner(&env, &pending);
+        storage::set_owner(&env, &pending.new_owner);
         storage::clear_pending_owner(&env);
-        events::ownership_transferred(&env, &previous_owner, &pending);
+        events::ownership_transferred(&env, &previous_owner, &pending.new_owner);
     }
 }
 

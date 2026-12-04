@@ -172,7 +172,8 @@ examples from testnet, is in [docs/INTERFACE.md](docs/INTERFACE.md).
 | `remove_agent(agent)` | owner | Deregisters an agent (refuses to remove the last one). |
 | `set_kill_switch(active)` | owner | Instantly blocks or resumes all spending. |
 | `transfer_ownership(new_owner)` | owner | Step 1 of a two-step ownership transfer. |
-| `accept_ownership()` | pending owner | Step 2 — finalizes the transfer. |
+| `cancel_ownership_transfer()` | owner | Withdraws a pending transfer. |
+| `accept_ownership()` | pending owner | Step 2 — finalizes the transfer, within 7 days of the proposal. |
 | `extend_ttl()` | anyone | Keeps the contract from being archived during long idle periods (see below). |
 
 State lives in instance storage, which Soroban archives if its TTL runs
@@ -186,7 +187,9 @@ Every owner-only function checks `require_auth()` against the address
 so holding any other key, including an agent's, can never satisfy it.
 Ownership transfer is two-step (`transfer_ownership` + `accept_ownership`)
 so a mistyped or unreachable new-owner address can't permanently lock out
-policy control.
+policy control. A proposal expires after 120,960 ledgers (about 7 days) and
+the owner can cancel it earlier, so a forgotten proposal can't be claimed
+months later by whoever ends up holding that key.
 
 ### Events
 
@@ -206,7 +209,8 @@ destination without decoding data payloads.
 | `allowlist_entry_removed` | **destination** | — | Destination revoked. |
 | `agent_added` | **agent** | — | Agent registered. |
 | `agent_removed` | **agent** | — | Agent deregistered. |
-| `ownership_transfer_proposed` | **current_owner** | pending_owner | Ownership transfer proposed. |
+| `ownership_transfer_proposed` | **current_owner** | pending_owner, expires_at_ledger | Ownership transfer proposed. |
+| `ownership_transfer_cancelled` | **current_owner** | pending_owner | Pending transfer withdrawn. |
 | `ownership_transferred` | **previous_owner** | new_owner | Ownership transfer finalized. |
 
 ## Non-goals

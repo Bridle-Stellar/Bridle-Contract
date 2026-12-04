@@ -44,4 +44,7 @@ pub enum Error {
     AllowlistFull = 10,
     /// `add_agent` was called while `MAX_AGENTS` agents are registered.
     AgentLimitReached = 11,
+    /// `accept_ownership` was called after the pending transfer's
+    /// `expires_at_ledger`. The owner must propose it again.
+    PendingOwnerExpired = 12,
 }

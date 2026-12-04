@@ -109,6 +109,17 @@ pub struct OwnershipTransferProposed {
     #[topic]
     pub current_owner: Address,
     pub pending_owner: Address,
+    /// Last ledger at which the pending owner can accept.
+    pub expires_at_ledger: u32,
+}
+
+/// The owner withdrew a pending ownership transfer.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnershipTransferCancelled {
+    #[topic]
+    pub current_owner: Address,
+    pub pending_owner: Address,
 }
 
 /// A proposed ownership transfer was accepted and is now in effect.
@@ -206,8 +217,22 @@ pub fn ownership_transfer_proposed(
     env: &soroban_sdk::Env,
     current_owner: &Address,
     pending_owner: &Address,
+    expires_at_ledger: u32,
 ) {
     OwnershipTransferProposed {
+        current_owner: current_owner.clone(),
+        pending_owner: pending_owner.clone(),
+        expires_at_ledger,
+    }
+    .publish(env);
+}
+
+pub fn ownership_transfer_cancelled(
+    env: &soroban_sdk::Env,
+    current_owner: &Address,
+    pending_owner: &Address,
+) {
+    OwnershipTransferCancelled {
         current_owner: current_owner.clone(),
         pending_owner: pending_owner.clone(),
     }

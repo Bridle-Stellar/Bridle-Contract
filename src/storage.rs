@@ -47,7 +47,10 @@ pub enum DataKey {
     /// flow.
     Owner,
     /// An ownership transfer that has been proposed but not yet accepted.
-    /// Absent when no transfer is pending.
+    /// Absent when no transfer is pending. Holds a [`PendingOwnership`]
+    /// (proposed owner plus expiry ledger) since v0.2.0; v0.1.0 stored a
+    /// bare `Address` here. There is no in-place upgrade path between the
+    /// two, so v0.2.0 is a fresh deployment.
     PendingOwner,
     /// Addresses allowed to *request* spends via `check_and_record_spend`.
     /// A `Vec<Address>` rather than a single `Address` because the spec
@@ -144,6 +147,19 @@ pub const MAX_AGENTS: u32 = 10;
 
 /// Approximate ledgers per day at a ~5 second close time.
 pub const LEDGERS_PER_DAY: u32 = 17_280;
+/// How long a proposed ownership transfer stays claimable: 7 days of
+/// ledgers (120,960). Long enough for a human to accept from a hardware
+/// wallet; short enough that a forgotten proposal doesn't stay live.
+pub const OWNERSHIP_TRANSFER_EXPIRY_LEDGERS: u32 = 7 * LEDGERS_PER_DAY;
+
+/// A proposed, not yet accepted, ownership transfer.
+#[contracttype]
+#[derive(Clone)]
+pub struct PendingOwnership {
+    pub new_owner: Address,
+    /// Last ledger sequence at which `accept_ownership` succeeds.
+    pub expires_at_ledger: u32,
+}
 /// TTL, in ledgers, that the instance and code are extended to.
 pub const INSTANCE_EXTEND_TO: u32 = 30 * LEDGERS_PER_DAY;
 /// Remaining TTL, in ledgers, below which a call triggers an extension.
@@ -187,11 +203,11 @@ pub fn set_owner(env: &Env, owner: &Address) {
     env.storage().instance().set(&DataKey::Owner, owner);
 }
 
-pub fn get_pending_owner(env: &Env) -> Option<Address> {
+pub fn get_pending_owner(env: &Env) -> Option<PendingOwnership> {
     env.storage().instance().get(&DataKey::PendingOwner)
 }
 
-pub fn set_pending_owner(env: &Env, pending: &Address) {
+pub fn set_pending_owner(env: &Env, pending: &PendingOwnership) {
     env.storage()
         .instance()
         .set(&DataKey::PendingOwner, pending);

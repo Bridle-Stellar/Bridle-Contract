@@ -55,6 +55,7 @@ These are how soroban-sdk maps the Rust types in this contract onto
 | `remove_agent` | `agent: Address` | `()` |
 | `set_kill_switch` | `active: bool` | `()` |
 | `transfer_ownership` | `new_owner: Address` | `()` |
+| `cancel_ownership_transfer` | none | `()` |
 | `accept_ownership` | none | `()` |
 | `extend_ttl` | none | `()` |
 
@@ -191,8 +192,11 @@ ScVal:
 ```
 
 `PolicySnapshot` does **not** include a pending ownership transfer. There
-is currently no read function for it; watch for the
-`ownership_transfer_proposed` event instead.
+is no read function for it; watch the `ownership_transfer_proposed` and
+`ownership_transfer_cancelled` events instead. A proposal can be accepted
+up to and including ledger `expires_at_ledger` (7 days of ledgers,
+120,960, after it was made). After that `accept_ownership` fails with
+`PendingOwnerExpired` and the owner has to propose again.
 
 ### `SpendStatus` (from `get_spend_status`)
 
@@ -240,9 +244,10 @@ surface as `Error(Contract, #N)`.
 | 6 | `AgentAlreadyRegistered` | `add_agent` |
 | 7 | `AgentNotFound` | `remove_agent` |
 | 8 | `CannotRemoveLastAgent` | `remove_agent` |
-| 9 | `NoPendingOwner` | `accept_ownership` |
+| 9 | `NoPendingOwner` | `accept_ownership`, `cancel_ownership_transfer` |
 | 10 | `AllowlistFull` | `add_allowlist_entry` when 50 destinations are already allowlisted |
 | 11 | `AgentLimitReached` | `add_agent` when 10 agents are already registered |
+| 12 | `PendingOwnerExpired` | `accept_ownership` after the proposal's `expires_at_ledger` |
 
 The limits are `MAX_ALLOWLIST_ENTRIES = 50` and `MAX_AGENTS = 10` in
 `src/storage.rs`. Why they are set there, with measurements, is in
@@ -271,7 +276,8 @@ Every event is a `#[contractevent]` with the spec's `data_format: map`:
 | `allowlist_entry_removed` | `destination: Address` | none (empty map) |
 | `agent_added` | `agent: Address` | none (empty map) |
 | `agent_removed` | `agent: Address` | none (empty map) |
-| `ownership_transfer_proposed` | `current_owner: Address` | `pending_owner: Address` |
+| `ownership_transfer_proposed` | `current_owner: Address` | `expires_at_ledger: u32`, `pending_owner: Address` (`expires_at_ledger` new in v0.2.0) |
+| `ownership_transfer_cancelled` | `current_owner: Address` | `pending_owner: Address` (new in v0.2.0) |
 | `ownership_transferred` | `previous_owner: Address` | `new_owner: Address` |
 
 Events with no data fields still carry a data value: an empty `ScMap`,
@@ -344,7 +350,8 @@ encoding, a one-element vec, not a bare symbol:
 
 The remaining events (`daily_cap_updated`, `per_call_max_updated`,
 `allowlist_entry_removed`, `agent_added`, `agent_removed`,
-`ownership_transfer_proposed`, `ownership_transferred`) haven't been emitted
+`ownership_transfer_proposed`, `ownership_transfer_cancelled`,
+`ownership_transferred`) haven't been emitted
 on testnet yet. Their shapes above come from the spec. A worked example of
 each is tracked as a separate docs issue.
 

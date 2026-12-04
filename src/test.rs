@@ -556,3 +556,126 @@ fn agent_set_refuses_agents_past_the_limit() {
 fn contract_error(e: Error) -> soroban_sdk::Error {
     soroban_sdk::Error::from_contract_error(e as u32)
 }
+
+// ---------------------------------------------------------------------
+// Ownership transfer: cancel and expiry
+// ---------------------------------------------------------------------
+
+use crate::storage::OWNERSHIP_TRANSFER_EXPIRY_LEDGERS;
+
+#[test]
+fn owner_can_cancel_a_pending_transfer() {
+    let s = setup();
+    let new_owner = Address::generate(&s.env);
+    s.client.transfer_ownership(&new_owner);
+
+    s.client.cancel_ownership_transfer();
+
+    // Nothing left to accept, and the owner is unchanged.
+    assert_eq!(
+        s.client.try_accept_ownership(),
+        Err(Ok(contract_error(Error::NoPendingOwner)))
+    );
+    assert_eq!(s.client.get_policy().owner, s.owner);
+}
+
+#[test]
+fn cancel_fails_with_no_transfer_pending() {
+    let s = setup();
+    assert_eq!(
+        s.client.try_cancel_ownership_transfer(),
+        Err(Ok(contract_error(Error::NoPendingOwner)))
+    );
+}
+
+#[test]
+fn only_the_owner_can_cancel_a_pending_transfer() {
+    let s = setup();
+    let new_owner = Address::generate(&s.env);
+    s.client.transfer_ownership(&new_owner);
+
+    // The pending owner (or anyone else) can't cancel it.
+    let result = s
+        .client
+        .mock_auths(&[MockAuth {
+            address: &new_owner,
+            invoke: &MockAuthInvoke {
+                contract: &s.client.address,
+                fn_name: "cancel_ownership_transfer",
+                args: ().into_val(&s.env),
+                sub_invokes: &[],
+            },
+        }])
+        .try_cancel_ownership_transfer();
+    assert!(result.is_err());
+
+    // The proposal is still there and can still be accepted.
+    s.client.accept_ownership();
+    assert_eq!(s.client.get_policy().owner, new_owner);
+}
+
+#[test]
+fn pending_transfer_can_be_accepted_up_to_its_expiry_ledger() {
+    let s = setup();
+    let new_owner = Address::generate(&s.env);
+    s.client.transfer_ownership(&new_owner);
+
+    advance_ledgers(&s.env, OWNERSHIP_TRANSFER_EXPIRY_LEDGERS);
+    s.client.accept_ownership();
+    assert_eq!(s.client.get_policy().owner, new_owner);
+}
+
+#[test]
+fn accept_after_expiry_fails_and_keeps_the_old_owner() {
+    let s = setup();
+    let new_owner = Address::generate(&s.env);
+    s.client.transfer_ownership(&new_owner);
+
+    advance_ledgers(&s.env, OWNERSHIP_TRANSFER_EXPIRY_LEDGERS + 1);
+    assert_eq!(
+        s.client.try_accept_ownership(),
+        Err(Ok(contract_error(Error::PendingOwnerExpired)))
+    );
+    assert_eq!(s.client.get_policy().owner, s.owner);
+
+    // An expired proposal can still be cleared by the owner.
+    s.client.cancel_ownership_transfer();
+    assert_eq!(
+        s.client.try_accept_ownership(),
+        Err(Ok(contract_error(Error::NoPendingOwner)))
+    );
+}
+
+#[test]
+fn proposing_again_restarts_the_expiry_clock() {
+    let s = setup();
+    let new_owner = Address::generate(&s.env);
+    s.client.transfer_ownership(&new_owner);
+
+    advance_ledgers(&s.env, OWNERSHIP_TRANSFER_EXPIRY_LEDGERS);
+    s.client.transfer_ownership(&new_owner);
+    advance_ledgers(&s.env, OWNERSHIP_TRANSFER_EXPIRY_LEDGERS);
+
+    s.client.accept_ownership();
+    assert_eq!(s.client.get_policy().owner, new_owner);
+}
+
+#[test]
+fn transfer_proposal_event_carries_the_expiry_ledger() {
+    use crate::events::OwnershipTransferProposed;
+    use soroban_sdk::{testutils::Events as _, Event};
+
+    let s = setup();
+    let new_owner = Address::generate(&s.env);
+    let start = s.env.ledger().sequence();
+    s.client.transfer_ownership(&new_owner);
+
+    let expected = OwnershipTransferProposed {
+        current_owner: s.owner.clone(),
+        pending_owner: new_owner.clone(),
+        expires_at_ledger: start + OWNERSHIP_TRANSFER_EXPIRY_LEDGERS,
+    };
+    let events = s.env.events().all();
+    let last = events.events().last().unwrap().clone();
+    assert_eq!(last, expected.to_xdr(&s.env, &s.client.address));
+}

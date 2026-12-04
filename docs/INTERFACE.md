@@ -185,6 +185,9 @@ struct PolicySnapshot {
 struct AllowlistEntry { category: Symbol, destination: Address }
 ```
 
+`category` is reserved, not enforced in v0.x. The contract stores and
+returns it, but no rule reads it.
+
 Read from the testnet contract with `simulateTransaction` after the
 deployment run:
 

@@ -76,8 +76,8 @@ pub enum DataKey {
 
 /// A destination the owner has approved, tagged with a category.
 ///
-/// The `category` field is not enforced by any policy yet — v1 only
-/// checks *membership* in the allowlist. It's captured on every entry now
+/// The `category` field is **reserved, not enforced in v0.x**: only
+/// *membership* in the allowlist is checked. It's captured on every entry now
 /// so a future category-based rule (e.g. "cap spend to `data` vendors at
 /// X/day separately from `compute`") can be added by reading data that
 /// already exists, instead of requiring every existing allowlist entry to

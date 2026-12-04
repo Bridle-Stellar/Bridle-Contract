@@ -8,10 +8,15 @@
 //! payment, and must not forward a payment this contract declined.
 //!
 //! Think of it as a programmable allowance: the owner sets a daily cap, a
-//! per-call maximum, and a merchant allowlist once; the contract enforces
-//! them on every subsequent spend attempt, with no code path that lets
-//! the agent — or a compromised relayer — change the rules or spend past
-//! them.
+//! per-call maximum, and a merchant allowlist; the contract decides every
+//! spend request against them and records the result, with no code path
+//! that lets the agent or a relayer change the rules or get an approval
+//! past them.
+//!
+//! This contract holds no funds. The payment is a separate SEP-41
+//! transfer that the relayer submits after an `Approved` result, so the
+//! decision only stops payments whose path asks this contract first. See
+//! `docs/THREAT_MODEL.md`, "What is enforced vs what is recorded".
 //!
 //! ## Auth model (read this before integrating)
 //!
@@ -38,11 +43,12 @@
 //! What the relayer's identity *is* trusted for: submitting the
 //! transaction, and by implication which agent+destination+token+amount
 //! it chooses to construct and ask the agent to sign in the first place.
-//! It cannot bypass the owner's caps, allowlist, or kill switch, because
-//! those are enforced by this contract regardless of who submits the
-//! call. If the agent key itself is compromised, this contract's
-//! guardrails are the last line of defense — which is exactly the
-//! scenario the daily cap, per-call max, and allowlist exist for.
+//! It cannot get an approval past the owner's caps, allowlist, or kill
+//! switch, because those are checked here regardless of who submits the
+//! call. It *can* submit an agent-signed transfer without asking this
+//! contract, and a stolen agent key can sign transfers directly; neither
+//! touches this contract, so neither is prevented by it (threat model
+//! scenarios S1 and S2).
 //!
 //! We did not need to simplify this to a "v1 trusts the relayer" model —
 //! requiring `agent.require_auth()` is the standard, idiomatic way to
@@ -82,9 +88,8 @@
 //!   just a spend-limit check, for a contract that just needs a single
 //!   owner and a small agent set.
 //! - Its limit is a rolling ledger-window total, not a calendar-day cap,
-//!   and it has no concept of a merchant allowlist, a per-call max, or a
-//!   kill switch — the three guardrails this project is specifically
-//!   about.
+//!   and it has no per-call max or kill switch. (OpenZeppelin has since
+//!   added a separate `recipient_guard` policy for recipient allowlists.)
 //!
 //! What we *did* take from it: the pattern of tracking a running spend
 //! total against a window and lazily rolling it over on read, rather than
@@ -395,9 +400,9 @@ impl BridleContract {
     }
 
     /// Approve a destination address, tagging it with `category` (e.g.
-    /// `"compute"`, `"data"`, `"api"`). The category isn't enforced by
-    /// any rule yet — see [`storage::AllowlistEntry`] — it's recorded now
-    /// so category-based rules can be added later without re-tagging
+    /// `"compute"`, `"data"`, `"api"`). The category is **reserved, not
+    /// enforced in v0.x** (see [`storage::AllowlistEntry`]). It is recorded
+    /// now so category-based rules can be added later without re-tagging
     /// every existing entry.
     ///
     /// # Panics

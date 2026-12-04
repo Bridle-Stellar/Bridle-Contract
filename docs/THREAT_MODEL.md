@@ -97,7 +97,8 @@ In short: **Bridle v0.x is a gate and a ledger, not a vault.** It makes a
 policy decision that the owner controls and anyone can audit, but it can
 only prevent a payment if every path that moves the agent's funds asks it
 first. Closing that gap for real means enforcing the policy inside the
-wallet itself, for example as an OpenZeppelin smart-account policy.
+wallet itself, for example as an OpenZeppelin smart-account policy (see
+[OZ_POLICY_DESIGN.md](OZ_POLICY_DESIGN.md)).
 
 ## 5. Attack scenarios
 

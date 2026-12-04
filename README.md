@@ -68,7 +68,7 @@ rejection, and a kill-switch toggle are in
   one UTC calendar day.
 - **Per-call maximum** — the largest single payment allowed, independent
   of remaining daily budget.
-- **Merchant allowlist** — spends to a destination not explicitly approved
+- **Merchant allowlist** (up to 50 destinations) — spends to a destination not explicitly approved
   by the owner are rejected. Each entry carries a `category` tag (e.g.
   `compute`, `data`, `api`) for future category-based rules; v1 only
   checks allowlist membership.
@@ -162,24 +162,35 @@ examples from testnet, is in [docs/INTERFACE.md](docs/INTERFACE.md).
 |---|---|---|
 | `initialize(owner, agent, token, daily_cap, per_call_max)` | owner (once) | Sets up the contract. Kill switch starts off, allowlist starts empty. |
 | `check_and_record_spend(agent, destination, token, amount) -> SpendOutcome` | agent | The only function that evaluates and records a spend. |
+| `preview_spend(agent, destination, token, amount) -> SpendOutcome` | anyone | Same decision as `check_and_record_spend` would make now, with no writes, events or auth. |
 | `get_policy() -> PolicySnapshot` | anyone | Owner, agents, token, caps, kill switch, full allowlist. |
 | `get_spend_status() -> SpendStatus` | anyone | Today's spend so far and remaining budget. |
 | `update_daily_cap(new_cap)` | owner | Changes the daily cap. |
 | `update_per_call_max(new_max)` | owner | Changes the per-call max. |
-| `add_allowlist_entry(destination, category)` | owner | Approves a destination. |
+| `add_allowlist_entry(destination, category)` | owner | Approves a destination (up to 50 in total). |
 | `remove_allowlist_entry(destination)` | owner | Revokes a destination. |
-| `add_agent(agent)` | owner | Registers an additional agent address. |
+| `add_agent(agent)` | owner | Registers an additional agent address (up to 10 in total). |
 | `remove_agent(agent)` | owner | Deregisters an agent (refuses to remove the last one). |
 | `set_kill_switch(active)` | owner | Instantly blocks or resumes all spending. |
 | `transfer_ownership(new_owner)` | owner | Step 1 of a two-step ownership transfer. |
-| `accept_ownership()` | pending owner | Step 2 — finalizes the transfer. |
+| `cancel_ownership_transfer()` | owner | Withdraws a pending transfer. |
+| `accept_ownership()` | pending owner | Step 2 — finalizes the transfer, within 7 days of the proposal. |
+| `extend_ttl()` | anyone | Keeps the contract from being archived during long idle periods (see below). |
+
+State lives in instance storage, which Soroban archives if its TTL runs
+out. Every state-changing call extends the TTL to about 30 days once it
+has dropped below about 15 days, and `extend_ttl()` lets anyone (for
+example a keeper job) top it up without any key. Details are in
+[docs/INTERFACE.md](docs/INTERFACE.md#storage-ttl).
 
 Every owner-only function checks `require_auth()` against the address
 *currently stored* as owner, never against a caller-supplied parameter —
 so holding any other key, including an agent's, can never satisfy it.
 Ownership transfer is two-step (`transfer_ownership` + `accept_ownership`)
 so a mistyped or unreachable new-owner address can't permanently lock out
-policy control.
+policy control. A proposal expires after 120,960 ledgers (about 7 days) and
+the owner can cancel it earlier, so a forgotten proposal can't be claimed
+months later by whoever ends up holding that key.
 
 ### Events
 
@@ -199,7 +210,8 @@ destination without decoding data payloads.
 | `allowlist_entry_removed` | **destination** | — | Destination revoked. |
 | `agent_added` | **agent** | — | Agent registered. |
 | `agent_removed` | **agent** | — | Agent deregistered. |
-| `ownership_transfer_proposed` | **current_owner** | pending_owner | Ownership transfer proposed. |
+| `ownership_transfer_proposed` | **current_owner** | pending_owner, expires_at_ledger | Ownership transfer proposed. |
+| `ownership_transfer_cancelled` | **current_owner** | pending_owner | Pending transfer withdrawn. |
 | `ownership_transferred` | **previous_owner** | new_owner | Ownership transfer finalized. |
 
 ## Non-goals

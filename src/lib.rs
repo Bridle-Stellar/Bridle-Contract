@@ -108,7 +108,7 @@ use policy::{
     day_start, effective_spend_state, PolicySnapshot, RejectReason, SpendOutcome, SpendReceipt,
     SpendStatus,
 };
-use storage::{AllowlistEntry, Policy, SpendState};
+use storage::{AllowlistEntry, PendingOwnership, Policy, SpendState};
 
 #[contract]
 pub struct BridleContract;
@@ -141,6 +141,7 @@ impl BridleContract {
             panic_with_error!(&env, Error::AlreadyInitialized);
         }
         owner.require_auth();
+        storage::bump(&env);
         require_positive(&env, daily_cap);
         require_positive(&env, per_call_max);
 
@@ -214,51 +215,53 @@ impl BridleContract {
     ) -> SpendOutcome {
         storage::require_initialized(&env);
         agent.require_auth();
+        // Bump on every spend attempt, approved or not: a rejected spend
+        // is still activity, and it keeps the guardrails reachable.
+        storage::bump(&env);
 
-        let policy = storage::get_policy(&env);
-        let now = env.ledger().timestamp();
-        let state = effective_spend_state(now, &storage::get_spend_state(&env));
-
-        let reason = if amount <= 0 {
-            Some(RejectReason::InvalidAmount)
-        } else if !storage::get_agents(&env).contains(&agent) {
-            Some(RejectReason::UnknownAgent)
-        } else if policy.kill_switch {
-            Some(RejectReason::KillSwitchActive)
-        } else if token != policy.token {
-            Some(RejectReason::WrongToken)
-        } else if !is_allowed(&env, &destination) {
-            Some(RejectReason::DestinationNotAllowed)
-        } else if amount > policy.per_call_max {
-            Some(RejectReason::ExceedsPerCallMax)
-        } else if state.spent_today + amount > policy.daily_cap {
-            Some(RejectReason::ExceedsDailyCap)
-        } else {
-            None
-        };
-
-        match reason {
-            Some(reason) => {
+        let eval = evaluate_spend(&env, &agent, &destination, &token, amount);
+        match eval.outcome {
+            SpendOutcome::Rejected(reason) => {
                 events::spend_rejected(&env, &agent, &destination, &token, amount, reason);
-                SpendOutcome::Rejected(reason)
             }
-            None => {
-                let spent_today = state.spent_today + amount;
+            SpendOutcome::Approved(ref receipt) => {
                 storage::set_spend_state(
                     &env,
                     &SpendState {
-                        period_start: state.period_start,
-                        spent_today,
+                        period_start: eval.period_start,
+                        spent_today: receipt.spent_today,
                     },
                 );
-                let receipt = SpendReceipt {
-                    spent_today,
-                    remaining_today: policy.daily_cap - spent_today,
-                };
-                events::spend_approved(&env, &agent, &destination, &token, amount, &receipt);
-                SpendOutcome::Approved(receipt)
+                events::spend_approved(&env, &agent, &destination, &token, amount, receipt);
             }
         }
+        eval.outcome
+    }
+
+    /// Dry run of [`Self::check_and_record_spend`]: returns the exact
+    /// [`SpendOutcome`] that call would return right now for the same
+    /// arguments, but writes nothing, emits no event, extends no TTL and
+    /// requires no authorization. Both functions run the same internal
+    /// rule function, so they cannot disagree.
+    ///
+    /// Use it to show "would this be approved?" in a dashboard or SDK
+    /// before asking the agent to sign. It is advisory only: the real
+    /// decision is the one `check_and_record_spend` makes when the signed
+    /// transaction lands, and policy or today's spend can change in
+    /// between. It also does not check that `agent` can produce a valid
+    /// signature; only the real call does that.
+    ///
+    /// # Panics
+    /// - If the contract has not been initialized ([`Error::NotInitialized`]).
+    pub fn preview_spend(
+        env: Env,
+        agent: Address,
+        destination: Address,
+        token: Address,
+        amount: i128,
+    ) -> SpendOutcome {
+        storage::require_initialized(&env);
+        evaluate_spend(&env, &agent, &destination, &token, amount).outcome
     }
 
     // ---------------------------------------------------------------
@@ -302,6 +305,28 @@ impl BridleContract {
     }
 
     // ---------------------------------------------------------------
+    // Liveness — no auth required.
+    // ---------------------------------------------------------------
+
+    /// Extend the contract instance's and code's TTL to the full
+    /// [`storage::INSTANCE_EXTEND_TO`] (30 days of ledgers). Requires no
+    /// authorization and changes no policy state, so anyone (the owner,
+    /// the relayer, or a scheduled keeper job) can call it to keep the
+    /// guardrails from being archived during a quiet period. The caller
+    /// pays the rent for the extension.
+    ///
+    /// Every state-changing function already extends the TTL once it has
+    /// fallen below [`storage::INSTANCE_BUMP_THRESHOLD`], so a contract in
+    /// regular use doesn't need this; it exists for long idle periods.
+    ///
+    /// # Panics
+    /// - If the contract has not been initialized ([`Error::NotInitialized`]).
+    pub fn extend_ttl(env: Env) {
+        storage::require_initialized(&env);
+        storage::bump_full(&env);
+    }
+
+    // ---------------------------------------------------------------
     // Owner-only management. Every one of these calls `require_auth()`
     // on the address currently stored as owner — not on a parameter the
     // caller supplies — so possessing any other key (including an
@@ -321,6 +346,7 @@ impl BridleContract {
     pub fn update_daily_cap(env: Env, new_cap: i128) {
         let owner = storage::get_owner(&env);
         owner.require_auth();
+        storage::bump(&env);
         require_positive(&env, new_cap);
 
         let mut policy = storage::get_policy(&env);
@@ -338,6 +364,7 @@ impl BridleContract {
     pub fn update_per_call_max(env: Env, new_max: i128) {
         let owner = storage::get_owner(&env);
         owner.require_auth();
+        storage::bump(&env);
         require_positive(&env, new_max);
 
         let mut policy = storage::get_policy(&env);
@@ -358,10 +385,14 @@ impl BridleContract {
     pub fn add_allowlist_entry(env: Env, destination: Address, category: Symbol) {
         let owner = storage::get_owner(&env);
         owner.require_auth();
+        storage::bump(&env);
 
         let mut allowlist = storage::get_allowlist(&env);
         if allowlist.iter().any(|e| e.destination == destination) {
             panic_with_error!(&env, Error::DestinationAlreadyAllowed);
+        }
+        if allowlist.len() >= storage::MAX_ALLOWLIST_ENTRIES {
+            panic_with_error!(&env, Error::AllowlistFull);
         }
         allowlist.push_back(AllowlistEntry {
             destination: destination.clone(),
@@ -380,6 +411,7 @@ impl BridleContract {
     pub fn remove_allowlist_entry(env: Env, destination: Address) {
         let owner = storage::get_owner(&env);
         owner.require_auth();
+        storage::bump(&env);
 
         let allowlist = storage::get_allowlist(&env);
         let index = allowlist.iter().position(|e| e.destination == destination);
@@ -404,10 +436,14 @@ impl BridleContract {
     pub fn add_agent(env: Env, agent: Address) {
         let owner = storage::get_owner(&env);
         owner.require_auth();
+        storage::bump(&env);
 
         let mut agents = storage::get_agents(&env);
         if agents.contains(&agent) {
             panic_with_error!(&env, Error::AgentAlreadyRegistered);
+        }
+        if agents.len() >= storage::MAX_AGENTS {
+            panic_with_error!(&env, Error::AgentLimitReached);
         }
         agents.push_back(agent.clone());
         storage::set_agents(&env, &agents);
@@ -429,6 +465,7 @@ impl BridleContract {
     pub fn remove_agent(env: Env, agent: Address) {
         let owner = storage::get_owner(&env);
         owner.require_auth();
+        storage::bump(&env);
 
         let agents = storage::get_agents(&env);
         if agents.len() <= 1 {
@@ -455,6 +492,7 @@ impl BridleContract {
     pub fn set_kill_switch(env: Env, active: bool) {
         let owner = storage::get_owner(&env);
         owner.require_auth();
+        storage::bump(&env);
 
         let mut policy = storage::get_policy(&env);
         policy.kill_switch = active;
@@ -470,14 +508,53 @@ impl BridleContract {
     /// mistyped or unreachable address can't accidentally lock the
     /// contract's policy controls forever.
     ///
+    /// The proposal expires after
+    /// [`storage::OWNERSHIP_TRANSFER_EXPIRY_LEDGERS`] ledgers (about 7
+    /// days). A pending transfer that nobody claims would otherwise sit
+    /// there indefinitely, and if the proposed key later leaked, whoever
+    /// held it could take over the contract. Proposing again replaces any
+    /// earlier proposal and restarts the clock; the owner can also withdraw
+    /// it with [`Self::cancel_ownership_transfer`].
+    ///
     /// # Panics
     /// - If not called with the current owner's authorization.
     pub fn transfer_ownership(env: Env, new_owner: Address) {
         let owner = storage::get_owner(&env);
         owner.require_auth();
+        storage::bump(&env);
 
-        storage::set_pending_owner(&env, &new_owner);
-        events::ownership_transfer_proposed(&env, &owner, &new_owner);
+        let expires_at_ledger = env
+            .ledger()
+            .sequence()
+            .saturating_add(storage::OWNERSHIP_TRANSFER_EXPIRY_LEDGERS);
+        storage::set_pending_owner(
+            &env,
+            &PendingOwnership {
+                new_owner: new_owner.clone(),
+                expires_at_ledger,
+            },
+        );
+        events::ownership_transfer_proposed(&env, &owner, &new_owner, expires_at_ledger);
+    }
+
+    /// Withdraw a pending ownership transfer. Works whether or not the
+    /// proposal has already expired, so a stale entry can always be
+    /// cleared.
+    ///
+    /// # Panics
+    /// - If not called with the current owner's authorization.
+    /// - If no transfer is pending ([`Error::NoPendingOwner`]).
+    pub fn cancel_ownership_transfer(env: Env) {
+        let owner = storage::get_owner(&env);
+        owner.require_auth();
+        storage::bump(&env);
+
+        let pending = match storage::get_pending_owner(&env) {
+            Some(pending) => pending,
+            None => panic_with_error!(&env, Error::NoPendingOwner),
+        };
+        storage::clear_pending_owner(&env);
+        events::ownership_transfer_cancelled(&env, &owner, &pending.new_owner);
     }
 
     /// Step 2 of ownership transfer: the proposed owner claims it. Only
@@ -486,6 +563,7 @@ impl BridleContract {
     ///
     /// # Panics
     /// - If no transfer is pending ([`Error::NoPendingOwner`]).
+    /// - If the proposal has expired ([`Error::PendingOwnerExpired`]).
     /// - If not called with the pending owner's authorization (calling as
     ///   the outgoing owner, or anyone else, fails here).
     pub fn accept_ownership(env: Env) {
@@ -493,18 +571,85 @@ impl BridleContract {
             Some(pending) => pending,
             None => panic_with_error!(&env, Error::NoPendingOwner),
         };
-        pending.require_auth();
+        if env.ledger().sequence() > pending.expires_at_ledger {
+            panic_with_error!(&env, Error::PendingOwnerExpired);
+        }
+        pending.new_owner.require_auth();
+        storage::bump(&env);
 
         let previous_owner = storage::get_owner(&env);
-        storage::set_owner(&env, &pending);
+        storage::set_owner(&env, &pending.new_owner);
         storage::clear_pending_owner(&env);
-        events::ownership_transferred(&env, &previous_owner, &pending);
+        events::ownership_transferred(&env, &previous_owner, &pending.new_owner);
     }
 }
 
 fn require_positive(env: &Env, amount: i128) {
     if amount <= 0 {
         panic_with_error!(env, Error::NonPositiveAmount);
+    }
+}
+
+/// Result of applying the spend rules, before anything is persisted.
+struct SpendEvaluation {
+    outcome: SpendOutcome,
+    /// Start of the UTC day the evaluation was made against (already
+    /// rolled over if the stored counter belongs to an earlier day).
+    period_start: u64,
+}
+
+/// The single implementation of Bridle's spend rules. Pure with respect
+/// to contract state: it only reads. `check_and_record_spend` persists and
+/// emits based on its result; `preview_spend` just returns it.
+///
+/// Checks run in this order and the first failure wins:
+/// `InvalidAmount`, `UnknownAgent`, `KillSwitchActive`, `WrongToken`,
+/// `DestinationNotAllowed`, `ExceedsPerCallMax`, `ExceedsDailyCap`.
+fn evaluate_spend(
+    env: &Env,
+    agent: &Address,
+    destination: &Address,
+    token: &Address,
+    amount: i128,
+) -> SpendEvaluation {
+    let policy = storage::get_policy(env);
+    let now = env.ledger().timestamp();
+    let state = effective_spend_state(now, &storage::get_spend_state(env));
+
+    // `None` only if the sum overflows i128, which can only happen with
+    // absurd owner-set caps; treat it as over the cap rather than trap.
+    let spent_after = state.spent_today.checked_add(amount);
+
+    let reason = if amount <= 0 {
+        Some(RejectReason::InvalidAmount)
+    } else if !storage::get_agents(env).contains(agent) {
+        Some(RejectReason::UnknownAgent)
+    } else if policy.kill_switch {
+        Some(RejectReason::KillSwitchActive)
+    } else if *token != policy.token {
+        Some(RejectReason::WrongToken)
+    } else if !is_allowed(env, destination) {
+        Some(RejectReason::DestinationNotAllowed)
+    } else if amount > policy.per_call_max {
+        Some(RejectReason::ExceedsPerCallMax)
+    } else if spent_after.is_none_or(|s| s > policy.daily_cap) {
+        Some(RejectReason::ExceedsDailyCap)
+    } else {
+        None
+    };
+
+    let outcome = match (reason, spent_after) {
+        (None, Some(spent_today)) => SpendOutcome::Approved(SpendReceipt {
+            spent_today,
+            remaining_today: policy.daily_cap - spent_today,
+        }),
+        (Some(reason), _) => SpendOutcome::Rejected(reason),
+        // Unreachable: `spent_after == None` always yields a reason above.
+        (None, None) => SpendOutcome::Rejected(RejectReason::ExceedsDailyCap),
+    };
+    SpendEvaluation {
+        outcome,
+        period_start: state.period_start,
     }
 }
 
@@ -516,3 +661,6 @@ fn is_allowed(env: &Env, destination: &Address) -> bool {
 
 #[cfg(test)]
 mod test;
+
+#[cfg(test)]
+mod cost_report;

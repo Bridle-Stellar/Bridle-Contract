@@ -13,6 +13,28 @@
 //! (almost) every call, which is exactly the profile instance storage is
 //! for. There's no per-user or unboundedly-growing data that would call
 //! for persistent/temporary storage tiers.
+//!
+//! ## Keeping the instance alive (TTL)
+//!
+//! Soroban ledger entries have a time-to-live measured in ledgers. When
+//! the contract instance's TTL runs out it is archived, and the
+//! guardrails (including the owner's kill switch) can't be used until
+//! someone restores it and pays for that. For a safety contract that is
+//! not acceptable, so every state-changing entry point calls [`bump`],
+//! and anyone can top the TTL up through the auth-free `extend_ttl`
+//! entry point (for example from a keeper job). `instance().extend_ttl`
+//! extends the contract *code* entry as well, so one call keeps both the
+//! wasm and the state alive.
+//!
+//! Ledger math, assuming the ~5 s Stellar ledger close time:
+//! `86_400 s / 5 s = 17_280` ledgers per day.
+//!
+//! - [`INSTANCE_EXTEND_TO`] = 30 days = 518_400 ledgers. Far below the
+//!   network's `max_entry_ttl`, which caps how far any extension can go.
+//! - [`INSTANCE_BUMP_THRESHOLD`] = 15 days = 259_200 ledgers. A normal
+//!   call only pays for an extension once the TTL has dropped below this,
+//!   so a contract in daily use is extended about twice a month rather
+//!   than on every spend.
 
 use soroban_sdk::{contracttype, panic_with_error, Address, Env, Symbol, Vec};
 
@@ -25,7 +47,10 @@ pub enum DataKey {
     /// flow.
     Owner,
     /// An ownership transfer that has been proposed but not yet accepted.
-    /// Absent when no transfer is pending.
+    /// Absent when no transfer is pending. Holds a [`PendingOwnership`]
+    /// (proposed owner plus expiry ledger) since v0.2.0; v0.1.0 stored a
+    /// bare `Address` here. There is no in-place upgrade path between the
+    /// two, so v0.2.0 is a fresh deployment.
     PendingOwner,
     /// Addresses allowed to *request* spends via `check_and_record_spend`.
     /// A `Vec<Address>` rather than a single `Address` because the spec
@@ -101,6 +126,62 @@ pub struct SpendState {
     pub spent_today: i128,
 }
 
+/// Maximum number of allowlisted destinations.
+///
+/// The allowlist and agent set live inside the single instance ledger
+/// entry, which is loaded on every call and rewritten on every approved
+/// spend. Measured against the release wasm (`cost_report` test, numbers
+/// in `docs/COSTS.md`), each allowlist entry adds ~108 bytes to that entry
+/// and ~22k instructions to a worst-case spend. The network caps one
+/// contract data entry at 65,536 bytes (testnet config read 2026-12-04),
+/// so a few hundred entries would make every write, including the kill
+/// switch, fail. 50 keeps a worst-case instance (50 destinations,
+/// 10 agents) at ~6.3 KB and ~1.9M instructions, under 10% of the entry
+/// limit and under 0.5% of the 400M per-transaction instruction limit.
+pub const MAX_ALLOWLIST_ENTRIES: u32 = 50;
+
+/// Maximum number of registered agents. Same reasoning as
+/// [`MAX_ALLOWLIST_ENTRIES`]; an agent costs about the same as an
+/// allowlist entry, and Bridle's model is one owner with a small agent set.
+pub const MAX_AGENTS: u32 = 10;
+
+/// Approximate ledgers per day at a ~5 second close time.
+pub const LEDGERS_PER_DAY: u32 = 17_280;
+/// How long a proposed ownership transfer stays claimable: 7 days of
+/// ledgers (120,960). Long enough for a human to accept from a hardware
+/// wallet; short enough that a forgotten proposal doesn't stay live.
+pub const OWNERSHIP_TRANSFER_EXPIRY_LEDGERS: u32 = 7 * LEDGERS_PER_DAY;
+
+/// A proposed, not yet accepted, ownership transfer.
+#[contracttype]
+#[derive(Clone)]
+pub struct PendingOwnership {
+    pub new_owner: Address,
+    /// Last ledger sequence at which `accept_ownership` succeeds.
+    pub expires_at_ledger: u32,
+}
+/// TTL, in ledgers, that the instance and code are extended to.
+pub const INSTANCE_EXTEND_TO: u32 = 30 * LEDGERS_PER_DAY;
+/// Remaining TTL, in ledgers, below which a call triggers an extension.
+pub const INSTANCE_BUMP_THRESHOLD: u32 = 15 * LEDGERS_PER_DAY;
+
+/// Extend the instance (and code) TTL to [`INSTANCE_EXTEND_TO`] if it has
+/// fallen below [`INSTANCE_BUMP_THRESHOLD`]. Called from every
+/// state-changing entry point.
+pub fn bump(env: &Env) {
+    env.storage()
+        .instance()
+        .extend_ttl(INSTANCE_BUMP_THRESHOLD, INSTANCE_EXTEND_TO);
+}
+
+/// Extend the instance (and code) TTL to [`INSTANCE_EXTEND_TO`] whenever
+/// it is below that. Used by the public keeper entry point.
+pub fn bump_full(env: &Env) {
+    env.storage()
+        .instance()
+        .extend_ttl(INSTANCE_EXTEND_TO, INSTANCE_EXTEND_TO);
+}
+
 pub fn require_initialized(env: &Env) {
     if !env.storage().instance().has(&DataKey::Owner) {
         panic_with_not_initialized(env);
@@ -122,11 +203,11 @@ pub fn set_owner(env: &Env, owner: &Address) {
     env.storage().instance().set(&DataKey::Owner, owner);
 }
 
-pub fn get_pending_owner(env: &Env) -> Option<Address> {
+pub fn get_pending_owner(env: &Env) -> Option<PendingOwnership> {
     env.storage().instance().get(&DataKey::PendingOwner)
 }
 
-pub fn set_pending_owner(env: &Env, pending: &Address) {
+pub fn set_pending_owner(env: &Env, pending: &PendingOwnership) {
     env.storage()
         .instance()
         .set(&DataKey::PendingOwner, pending);

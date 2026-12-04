@@ -42,9 +42,74 @@ jobs:
       - name: Build wasm
         run: cargo build --target wasm32v1-none --release
 
+      - name: Wasm SHA-256
+        run: |
+          sha256sum target/wasm32v1-none/release/bridle_contract.wasm \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Upload wasm
         uses: actions/upload-artifact@v4
         with:
           name: bridle_contract.wasm
           path: target/wasm32v1-none/release/bridle_contract.wasm
           if-no-files-found: error
+
+  # Fails on any RustSec advisory (vulnerability, unmaintained or yanked
+  # crate) affecting Cargo.lock.
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: Audit dependencies
+        run: cargo audit --deny warnings
+
+  # Builds the wasm twice from scratch in two different target
+  # directories and fails if the bytes differ, so anyone can rebuild a
+  # release from source and check its hash against the deployed one.
+  reproducible:
+    name: reproducible wasm
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32v1-none
+      - name: Build A
+        run: CARGO_TARGET_DIR=target-a cargo build --locked --target wasm32v1-none --release
+      - name: Build B
+        run: CARGO_TARGET_DIR=target-b cargo build --locked --target wasm32v1-none --release
+      - name: Compare
+        run: |
+          a=$(sha256sum target-a/wasm32v1-none/release/bridle_contract.wasm | cut -d' ' -f1)
+          b=$(sha256sum target-b/wasm32v1-none/release/bridle_contract.wasm | cut -d' ' -f1)
+          echo "A: $a"
+          echo "B: $b"
+          echo "wasm sha256 (both builds): \`$a\`" >> "$GITHUB_STEP_SUMMARY"
+          test "$a" = "$b"
+
+  # Informational only: never fails the build.
+  coverage:
+    name: coverage (informational)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      - name: Coverage summary
+        run: |
+          cargo llvm-cov --summary-only | tee coverage.txt
+          {
+            echo '```text'
+            cat coverage.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -342,6 +342,7 @@ docs/
   INTERFACE.md    exact ScVal encoding of returns, events, errors
   DEPLOYMENTS.md  testnet deployments and their transaction hashes
   COSTS.md        measured resource costs and the list limits
+  BUILD_VERIFICATION.md  how to check a deployed wasm against this source
 ```
 
 ## Contributing

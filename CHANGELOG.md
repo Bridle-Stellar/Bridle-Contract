@@ -8,6 +8,11 @@ interface; `supported_interface()` reports the revision.
 
 ## [Unreleased]
 
+### Added
+
+- `docs/AUDIT_READINESS.md`: audit scope, invariants, known limitations
+  and the SCF Audit Bank checklist with Bridle's current status.
+
 ## [0.2.0] - 2026-12-04
 
 Interface revision 2. Requires a new deployment: the storage layout of

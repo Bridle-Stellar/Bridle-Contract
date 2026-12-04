@@ -123,6 +123,25 @@ pub struct SpendState {
     pub spent_today: i128,
 }
 
+/// Maximum number of allowlisted destinations.
+///
+/// The allowlist and agent set live inside the single instance ledger
+/// entry, which is loaded on every call and rewritten on every approved
+/// spend. Measured against the release wasm (`cost_report` test, numbers
+/// in `docs/COSTS.md`), each allowlist entry adds ~108 bytes to that entry
+/// and ~22k instructions to a worst-case spend. The network caps one
+/// contract data entry at 65,536 bytes (testnet config read 2026-12-04),
+/// so a few hundred entries would make every write, including the kill
+/// switch, fail. 50 keeps a worst-case instance (50 destinations,
+/// 10 agents) at ~6.3 KB and ~1.9M instructions, under 10% of the entry
+/// limit and under 0.5% of the 400M per-transaction instruction limit.
+pub const MAX_ALLOWLIST_ENTRIES: u32 = 50;
+
+/// Maximum number of registered agents. Same reasoning as
+/// [`MAX_ALLOWLIST_ENTRIES`]; an agent costs about the same as an
+/// allowlist entry, and Bridle's model is one owner with a small agent set.
+pub const MAX_AGENTS: u32 = 10;
+
 /// Approximate ledgers per day at a ~5 second close time.
 pub const LEDGERS_PER_DAY: u32 = 17_280;
 /// TTL, in ledgers, that the instance and code are extended to.

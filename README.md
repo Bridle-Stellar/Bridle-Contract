@@ -68,7 +68,7 @@ rejection, and a kill-switch toggle are in
   one UTC calendar day.
 - **Per-call maximum** — the largest single payment allowed, independent
   of remaining daily budget.
-- **Merchant allowlist** — spends to a destination not explicitly approved
+- **Merchant allowlist** (up to 50 destinations) — spends to a destination not explicitly approved
   by the owner are rejected. Each entry carries a `category` tag (e.g.
   `compute`, `data`, `api`) for future category-based rules; v1 only
   checks allowlist membership.
@@ -166,9 +166,9 @@ examples from testnet, is in [docs/INTERFACE.md](docs/INTERFACE.md).
 | `get_spend_status() -> SpendStatus` | anyone | Today's spend so far and remaining budget. |
 | `update_daily_cap(new_cap)` | owner | Changes the daily cap. |
 | `update_per_call_max(new_max)` | owner | Changes the per-call max. |
-| `add_allowlist_entry(destination, category)` | owner | Approves a destination. |
+| `add_allowlist_entry(destination, category)` | owner | Approves a destination (up to 50 in total). |
 | `remove_allowlist_entry(destination)` | owner | Revokes a destination. |
-| `add_agent(agent)` | owner | Registers an additional agent address. |
+| `add_agent(agent)` | owner | Registers an additional agent address (up to 10 in total). |
 | `remove_agent(agent)` | owner | Deregisters an agent (refuses to remove the last one). |
 | `set_kill_switch(active)` | owner | Instantly blocks or resumes all spending. |
 | `transfer_ownership(new_owner)` | owner | Step 1 of a two-step ownership transfer. |

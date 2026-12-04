@@ -241,6 +241,12 @@ surface as `Error(Contract, #N)`.
 | 7 | `AgentNotFound` | `remove_agent` |
 | 8 | `CannotRemoveLastAgent` | `remove_agent` |
 | 9 | `NoPendingOwner` | `accept_ownership` |
+| 10 | `AllowlistFull` | `add_allowlist_entry` when 50 destinations are already allowlisted |
+| 11 | `AgentLimitReached` | `add_agent` when 10 agents are already registered |
+
+The limits are `MAX_ALLOWLIST_ENTRIES = 50` and `MAX_AGENTS = 10` in
+`src/storage.rs`. Why they are set there, with measurements, is in
+[COSTS.md](COSTS.md).
 
 A missing `require_auth` signature is also a hard failure, but it's raised
 by the Soroban host's auth framework (an `InvalidAction` host error), not

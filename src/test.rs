@@ -477,3 +477,82 @@ fn extend_ttl_fails_before_initialize() {
     let client = BridleContractClient::new(&env, &contract_id);
     assert!(client.try_extend_ttl().is_err());
 }
+
+// ---------------------------------------------------------------------
+// List bounds
+// ---------------------------------------------------------------------
+
+use crate::errors::Error;
+use crate::storage::{MAX_AGENTS, MAX_ALLOWLIST_ENTRIES};
+
+#[test]
+fn allowlist_refuses_entries_past_the_limit() {
+    let s = setup();
+    // `setup` already added one destination.
+    for _ in 1..MAX_ALLOWLIST_ENTRIES {
+        s.client
+            .add_allowlist_entry(&Address::generate(&s.env), &symbol_short!("data"));
+    }
+    assert_eq!(s.client.get_policy().allowlist.len(), MAX_ALLOWLIST_ENTRIES);
+
+    let result = s
+        .client
+        .try_add_allowlist_entry(&Address::generate(&s.env), &symbol_short!("data"));
+    assert_eq!(result, Err(Ok(contract_error(Error::AllowlistFull))));
+    assert_eq!(s.client.get_policy().allowlist.len(), MAX_ALLOWLIST_ENTRIES);
+
+    // Removing one frees a slot again.
+    s.client.remove_allowlist_entry(&s.destination);
+    s.client
+        .add_allowlist_entry(&Address::generate(&s.env), &symbol_short!("data"));
+}
+
+#[test]
+fn full_allowlist_still_evaluates_spends_correctly() {
+    let s = setup();
+    let mut last = s.destination.clone();
+    for _ in 1..MAX_ALLOWLIST_ENTRIES {
+        last = Address::generate(&s.env);
+        s.client.add_allowlist_entry(&last, &symbol_short!("data"));
+    }
+
+    // First and last entries are both found...
+    for dest in [&s.destination, &last] {
+        let outcome = s
+            .client
+            .check_and_record_spend(&s.agent, dest, &s.token, &100);
+        assert!(matches!(outcome, SpendOutcome::Approved(_)));
+    }
+    // ...an unknown destination is still rejected...
+    assert_eq!(
+        s.client
+            .check_and_record_spend(&s.agent, &Address::generate(&s.env), &s.token, &100),
+        SpendOutcome::Rejected(RejectReason::DestinationNotAllowed)
+    );
+    // ...and the caps still apply.
+    assert_eq!(
+        s.client
+            .check_and_record_spend(&s.agent, &last, &s.token, &301),
+        SpendOutcome::Rejected(RejectReason::ExceedsPerCallMax)
+    );
+    assert_eq!(s.client.get_spend_status().spent_today, 200);
+}
+
+#[test]
+fn agent_set_refuses_agents_past_the_limit() {
+    let s = setup();
+    for _ in 1..MAX_AGENTS {
+        s.client.add_agent(&Address::generate(&s.env));
+    }
+    assert_eq!(s.client.get_policy().agents.len(), MAX_AGENTS);
+
+    let result = s.client.try_add_agent(&Address::generate(&s.env));
+    assert_eq!(result, Err(Ok(contract_error(Error::AgentLimitReached))));
+    assert_eq!(s.client.get_policy().agents.len(), MAX_AGENTS);
+}
+
+/// The error a `try_` client call reports when the contract panics with
+/// `panic_with_error!(env, e)`.
+fn contract_error(e: Error) -> soroban_sdk::Error {
+    soroban_sdk::Error::from_contract_error(e as u32)
+}

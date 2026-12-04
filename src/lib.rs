@@ -392,6 +392,9 @@ impl BridleContract {
         if allowlist.iter().any(|e| e.destination == destination) {
             panic_with_error!(&env, Error::DestinationAlreadyAllowed);
         }
+        if allowlist.len() >= storage::MAX_ALLOWLIST_ENTRIES {
+            panic_with_error!(&env, Error::AllowlistFull);
+        }
         allowlist.push_back(AllowlistEntry {
             destination: destination.clone(),
             category: category.clone(),
@@ -439,6 +442,9 @@ impl BridleContract {
         let mut agents = storage::get_agents(&env);
         if agents.contains(&agent) {
             panic_with_error!(&env, Error::AgentAlreadyRegistered);
+        }
+        if agents.len() >= storage::MAX_AGENTS {
+            panic_with_error!(&env, Error::AgentLimitReached);
         }
         agents.push_back(agent.clone());
         storage::set_agents(&env, &agents);
@@ -551,3 +557,6 @@ fn is_allowed(env: &Env, destination: &Address) -> bool {
 
 #[cfg(test)]
 mod test;
+
+#[cfg(test)]
+mod cost_report;

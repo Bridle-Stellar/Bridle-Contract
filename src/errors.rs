@@ -39,4 +39,9 @@ pub enum Error {
     CannotRemoveLastAgent = 8,
     /// `accept_ownership` was called but no transfer is pending.
     NoPendingOwner = 9,
+    /// `add_allowlist_entry` was called while the allowlist already holds
+    /// `MAX_ALLOWLIST_ENTRIES` destinations.
+    AllowlistFull = 10,
+    /// `add_agent` was called while `MAX_AGENTS` agents are registered.
+    AgentLimitReached = 11,
 }

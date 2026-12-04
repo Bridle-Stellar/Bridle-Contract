@@ -1,0 +1,82 @@
+name: Release
+
+# Push a tag like v0.2.0 (on a commit already on main) to build the wasm
+# in CI and publish a GitHub Release with the wasm and its SHA-256.
+# The hash is only reproducible on the same OS, Rust version and
+# CARGO_HOME; see docs/BUILD_VERIFICATION.md.
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: "1.99.0"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust ${{ env.RUST_VERSION }}
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: wasm32v1-none
+
+      - name: Check tag matches Cargo.toml
+        run: |
+          crate_version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          test "v${crate_version}" = "${GITHUB_REF_NAME}" || {
+            echo "Tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${crate_version}"
+            exit 1
+          }
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build wasm
+        run: cargo build --locked --target wasm32v1-none --release
+
+      - name: Hash
+        id: hash
+        run: |
+          cp target/wasm32v1-none/release/bridle_contract.wasm bridle_contract.wasm
+          sha256sum bridle_contract.wasm > bridle_contract.wasm.sha256
+          echo "sha256=$(cut -d' ' -f1 bridle_contract.wasm.sha256)" >> "$GITHUB_OUTPUT"
+          cat bridle_contract.wasm.sha256
+
+      - name: Release notes
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          {
+            echo "Built by GitHub Actions on \`ubuntu-latest\` with Rust ${RUST_VERSION}:"
+            echo
+            echo '```text'
+            echo "${{ steps.hash.outputs.sha256 }}  bridle_contract.wasm"
+            echo '```'
+            echo
+            echo "**Testnet only, unaudited.** See docs/THREAT_MODEL.md."
+            echo "Rebuild instructions: docs/BUILD_VERIFICATION.md."
+            echo
+            # The matching CHANGELOG section.
+            awk -v v="$version" '
+              $0 ~ "^## \\[" v "\\]" {p=1; next}
+              p && /^## \[/ {exit}
+              p {print}
+            ' CHANGELOG.md
+          } > notes.md
+          cat notes.md
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "${GITHUB_REF_NAME}" \
+            --notes-file notes.md \
+            bridle_contract.wasm bridle_contract.wasm.sha256

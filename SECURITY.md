@@ -58,4 +58,10 @@ Out of scope:
 
 ## Supported versions
 
-Only `main` is supported. There is no mainnet deployment.
+| Version | Supported | Notes |
+|---|---|---|
+| 0.2.x | Yes | Current release. Testnet only; unaudited. |
+| 0.1.x | Testnet only | Superseded by 0.2.0. Its state can expire (no TTL extension) and its lists are unbounded, so don't build on it. Security fixes go to 0.2.x. |
+
+There is no mainnet deployment. See [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)
+for what the contract does and doesn't protect against.

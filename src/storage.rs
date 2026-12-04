@@ -13,6 +13,28 @@
 //! (almost) every call, which is exactly the profile instance storage is
 //! for. There's no per-user or unboundedly-growing data that would call
 //! for persistent/temporary storage tiers.
+//!
+//! ## Keeping the instance alive (TTL)
+//!
+//! Soroban ledger entries have a time-to-live measured in ledgers. When
+//! the contract instance's TTL runs out it is archived, and the
+//! guardrails (including the owner's kill switch) can't be used until
+//! someone restores it and pays for that. For a safety contract that is
+//! not acceptable, so every state-changing entry point calls [`bump`],
+//! and anyone can top the TTL up through the auth-free `extend_ttl`
+//! entry point (for example from a keeper job). `instance().extend_ttl`
+//! extends the contract *code* entry as well, so one call keeps both the
+//! wasm and the state alive.
+//!
+//! Ledger math, assuming the ~5 s Stellar ledger close time:
+//! `86_400 s / 5 s = 17_280` ledgers per day.
+//!
+//! - [`INSTANCE_EXTEND_TO`] = 30 days = 518_400 ledgers. Far below the
+//!   network's `max_entry_ttl`, which caps how far any extension can go.
+//! - [`INSTANCE_BUMP_THRESHOLD`] = 15 days = 259_200 ledgers. A normal
+//!   call only pays for an extension once the TTL has dropped below this,
+//!   so a contract in daily use is extended about twice a month rather
+//!   than on every spend.
 
 use soroban_sdk::{contracttype, panic_with_error, Address, Env, Symbol, Vec};
 
@@ -99,6 +121,30 @@ pub struct SpendState {
     pub period_start: u64,
     /// Total spent so far within `period_start`'s calendar day.
     pub spent_today: i128,
+}
+
+/// Approximate ledgers per day at a ~5 second close time.
+pub const LEDGERS_PER_DAY: u32 = 17_280;
+/// TTL, in ledgers, that the instance and code are extended to.
+pub const INSTANCE_EXTEND_TO: u32 = 30 * LEDGERS_PER_DAY;
+/// Remaining TTL, in ledgers, below which a call triggers an extension.
+pub const INSTANCE_BUMP_THRESHOLD: u32 = 15 * LEDGERS_PER_DAY;
+
+/// Extend the instance (and code) TTL to [`INSTANCE_EXTEND_TO`] if it has
+/// fallen below [`INSTANCE_BUMP_THRESHOLD`]. Called from every
+/// state-changing entry point.
+pub fn bump(env: &Env) {
+    env.storage()
+        .instance()
+        .extend_ttl(INSTANCE_BUMP_THRESHOLD, INSTANCE_EXTEND_TO);
+}
+
+/// Extend the instance (and code) TTL to [`INSTANCE_EXTEND_TO`] whenever
+/// it is below that. Used by the public keeper entry point.
+pub fn bump_full(env: &Env) {
+    env.storage()
+        .instance()
+        .extend_ttl(INSTANCE_EXTEND_TO, INSTANCE_EXTEND_TO);
 }
 
 pub fn require_initialized(env: &Env) {

@@ -173,6 +173,13 @@ examples from testnet, is in [docs/INTERFACE.md](docs/INTERFACE.md).
 | `set_kill_switch(active)` | owner | Instantly blocks or resumes all spending. |
 | `transfer_ownership(new_owner)` | owner | Step 1 of a two-step ownership transfer. |
 | `accept_ownership()` | pending owner | Step 2 — finalizes the transfer. |
+| `extend_ttl()` | anyone | Keeps the contract from being archived during long idle periods (see below). |
+
+State lives in instance storage, which Soroban archives if its TTL runs
+out. Every state-changing call extends the TTL to about 30 days once it
+has dropped below about 15 days, and `extend_ttl()` lets anyone (for
+example a keeper job) top it up without any key. Details are in
+[docs/INTERFACE.md](docs/INTERFACE.md#storage-ttl).
 
 Every owner-only function checks `require_auth()` against the address
 *currently stored* as owner, never against a caller-supplied parameter —

@@ -56,8 +56,23 @@ These are how soroban-sdk maps the Rust types in this contract onto
 | `set_kill_switch` | `active: bool` | `()` |
 | `transfer_ownership` | `new_owner: Address` | `()` |
 | `accept_ownership` | none | `()` |
+| `extend_ttl` | none | `()` |
 
 `()` is `ScVal::Void` on the wire.
+
+### Storage TTL
+
+All contract state lives in instance storage. Every state-changing
+function (`initialize`, `check_and_record_spend` whether it approves or
+rejects, and every owner-only function) extends the instance and code TTL
+to 518,400 ledgers (about 30 days at 5 s per ledger) once the remaining
+TTL has dropped below 259,200 ledgers (about 15 days).
+
+`extend_ttl` needs no authorization and changes no policy state. It tops
+the TTL up to the full 518,400 ledgers. Run it from a keeper job (or by
+hand) if the contract may sit idle for more than about two weeks. It fails
+with `NotInitialized` before `initialize`. Read-only functions do not
+extend the TTL.
 
 ## Return types
 

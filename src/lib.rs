@@ -141,6 +141,7 @@ impl BridleContract {
             panic_with_error!(&env, Error::AlreadyInitialized);
         }
         owner.require_auth();
+        storage::bump(&env);
         require_positive(&env, daily_cap);
         require_positive(&env, per_call_max);
 
@@ -214,6 +215,9 @@ impl BridleContract {
     ) -> SpendOutcome {
         storage::require_initialized(&env);
         agent.require_auth();
+        // Bump on every spend attempt, approved or not: a rejected spend
+        // is still activity, and it keeps the guardrails reachable.
+        storage::bump(&env);
 
         let policy = storage::get_policy(&env);
         let now = env.ledger().timestamp();
@@ -302,6 +306,28 @@ impl BridleContract {
     }
 
     // ---------------------------------------------------------------
+    // Liveness — no auth required.
+    // ---------------------------------------------------------------
+
+    /// Extend the contract instance's and code's TTL to the full
+    /// [`storage::INSTANCE_EXTEND_TO`] (30 days of ledgers). Requires no
+    /// authorization and changes no policy state, so anyone (the owner,
+    /// the relayer, or a scheduled keeper job) can call it to keep the
+    /// guardrails from being archived during a quiet period. The caller
+    /// pays the rent for the extension.
+    ///
+    /// Every state-changing function already extends the TTL once it has
+    /// fallen below [`storage::INSTANCE_BUMP_THRESHOLD`], so a contract in
+    /// regular use doesn't need this; it exists for long idle periods.
+    ///
+    /// # Panics
+    /// - If the contract has not been initialized ([`Error::NotInitialized`]).
+    pub fn extend_ttl(env: Env) {
+        storage::require_initialized(&env);
+        storage::bump_full(&env);
+    }
+
+    // ---------------------------------------------------------------
     // Owner-only management. Every one of these calls `require_auth()`
     // on the address currently stored as owner — not on a parameter the
     // caller supplies — so possessing any other key (including an
@@ -321,6 +347,7 @@ impl BridleContract {
     pub fn update_daily_cap(env: Env, new_cap: i128) {
         let owner = storage::get_owner(&env);
         owner.require_auth();
+        storage::bump(&env);
         require_positive(&env, new_cap);
 
         let mut policy = storage::get_policy(&env);
@@ -338,6 +365,7 @@ impl BridleContract {
     pub fn update_per_call_max(env: Env, new_max: i128) {
         let owner = storage::get_owner(&env);
         owner.require_auth();
+        storage::bump(&env);
         require_positive(&env, new_max);
 
         let mut policy = storage::get_policy(&env);
@@ -358,6 +386,7 @@ impl BridleContract {
     pub fn add_allowlist_entry(env: Env, destination: Address, category: Symbol) {
         let owner = storage::get_owner(&env);
         owner.require_auth();
+        storage::bump(&env);
 
         let mut allowlist = storage::get_allowlist(&env);
         if allowlist.iter().any(|e| e.destination == destination) {
@@ -380,6 +409,7 @@ impl BridleContract {
     pub fn remove_allowlist_entry(env: Env, destination: Address) {
         let owner = storage::get_owner(&env);
         owner.require_auth();
+        storage::bump(&env);
 
         let allowlist = storage::get_allowlist(&env);
         let index = allowlist.iter().position(|e| e.destination == destination);
@@ -404,6 +434,7 @@ impl BridleContract {
     pub fn add_agent(env: Env, agent: Address) {
         let owner = storage::get_owner(&env);
         owner.require_auth();
+        storage::bump(&env);
 
         let mut agents = storage::get_agents(&env);
         if agents.contains(&agent) {
@@ -429,6 +460,7 @@ impl BridleContract {
     pub fn remove_agent(env: Env, agent: Address) {
         let owner = storage::get_owner(&env);
         owner.require_auth();
+        storage::bump(&env);
 
         let agents = storage::get_agents(&env);
         if agents.len() <= 1 {
@@ -455,6 +487,7 @@ impl BridleContract {
     pub fn set_kill_switch(env: Env, active: bool) {
         let owner = storage::get_owner(&env);
         owner.require_auth();
+        storage::bump(&env);
 
         let mut policy = storage::get_policy(&env);
         policy.kill_switch = active;
@@ -475,6 +508,7 @@ impl BridleContract {
     pub fn transfer_ownership(env: Env, new_owner: Address) {
         let owner = storage::get_owner(&env);
         owner.require_auth();
+        storage::bump(&env);
 
         storage::set_pending_owner(&env, &new_owner);
         events::ownership_transfer_proposed(&env, &owner, &new_owner);
@@ -494,6 +528,7 @@ impl BridleContract {
             None => panic_with_error!(&env, Error::NoPendingOwner),
         };
         pending.require_auth();
+        storage::bump(&env);
 
         let previous_owner = storage::get_owner(&env);
         storage::set_owner(&env, &pending);

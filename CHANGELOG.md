@@ -13,6 +13,12 @@ interface; `supported_interface()` reports the revision.
 - `docs/AUDIT_READINESS.md`: audit scope, invariants, known limitations
   and the SCF Audit Bank checklist with Bridle's current status.
 
+### Security
+
+- `cargo audit`: updated the yanked `pin-project-lite` 0.2.17 to 0.2.19,
+  and documented 13 accepted advisories from soroban-sdk 27 dependencies
+  in `.cargo/audit.toml` (see `docs/AUDIT_READINESS.md`).
+
 ## [0.2.0] - 2026-12-04
 
 Interface revision 2. Requires a new deployment: the storage layout of

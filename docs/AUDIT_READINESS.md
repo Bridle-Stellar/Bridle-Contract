@@ -83,8 +83,25 @@ From [THREAT_MODEL.md](THREAT_MODEL.md):
 - No integration tests against a real token contract yet: unit and
   property tests use the native test host, and the testnet run in
   [DEPLOYMENTS.md](DEPLOYMENTS.md) was by hand.
-- No `cargo audit` result recorded yet: it couldn't be built on the
-  maintainer's Windows machine and runs in CI only.
+- **Accepted dependency advisories.** `cargo audit --deny warnings` runs
+  in CI. 13 RustSec advisories in crates pulled in by soroban-sdk 27.0.6
+  are ignored in `.cargo/audit.toml`, each with its reason; the
+  maintainer accepted them on 2026-12-05. None has a semver-compatible
+  fix:
+  - `heapless` 0.8.0, 9 "unsound" advisories (RUSTSEC-2026-0574 to 0582).
+    The only one that reaches the contract wasm, via
+    `stellar-strkey` 0.0.16. strkey uses only `heapless::String` and
+    `heapless::Vec` on `u8` data, and the contract is built with
+    `panic = "abort"`, so the affected APIs and unwinding paths aren't
+    used. soroban-sdk 30 moves to the fixed `heapless` 0.9.4.
+  - Test host only, never in the wasm: `crypto-bigint` 0.5.5
+    (RUSTSEC-2026-0387), `curve25519-dalek` 4.1.3/5.0.0
+    (RUSTSEC-2026-0620), `paste` unmaintained (RUSTSEC-2024-0436).
+  - Locked but never built: `chrono` unmaintained (RUSTSEC-2026-0543).
+
+  The yanked `pin-project-lite` 0.2.17 was updated to 0.2.19 instead of
+  being ignored. Upgrading soroban-sdk needs stellar-cli 30+
+  (`stellar contract build`), a cost re-measurement and a new deployment.
 
 ## SCF Audit Bank checklist
 

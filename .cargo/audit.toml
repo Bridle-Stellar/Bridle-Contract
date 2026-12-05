@@ -1,0 +1,50 @@
+# cargo-audit configuration (read by `cargo audit` in CI).
+#
+# Accepted by the maintainer on 2026-12-05. Every ignore below is an
+# advisory in a crate pulled in by soroban-sdk 27.0.6 that no
+# semver-compatible update fixes. Each was checked on 2026-12-04/05
+# against the RustSec advisory DB and `cargo tree`. Any NEW advisory still
+# fails CI.
+#
+# Remove this list when soroban-sdk is upgraded, and re-run
+# `cargo audit --deny warnings`. soroban-sdk 30 fixes the heapless group
+# (it moves to heapless 0.9.4); the test-host ones were still present
+# under 30.0.0 when checked.
+#
+# Do not add to this list without the same kind of justification, and
+# record the change in docs/AUDIT_READINESS.md.
+
+[advisories]
+ignore = [
+    # --- In the contract wasm --------------------------------------------
+    # heapless 0.8.0, via soroban-sdk -> stellar-strkey 0.0.16 (the only
+    # path into the wasm; check with
+    # `cargo tree --target wasm32v1-none -e normal -i heapless`).
+    # stellar-strkey uses only heapless::String and heapless::Vec, on u8
+    # data. The advisories concern BinaryHeap/FindMutView, Spsc, IndexMap,
+    # SortedLinkedList, Deque, HistoryBuf, the pool/treiber stack, and
+    # unwinding through a panicking element Drop (vec::IntoIter::drop):
+    # u8 has no Drop and the contract is built with panic = "abort".
+    "RUSTSEC-2026-0574", # FindMutView::pop use-after-free
+    "RUSTSEC-2026-0575", # Spsc::peek memory ordering
+    "RUSTSEC-2026-0576", # IndexMap::truncate
+    "RUSTSEC-2026-0577", # panicking Drop during unwinding
+    "RUSTSEC-2026-0578", # SortedLinkedList::zeroize
+    "RUSTSEC-2026-0579", # Deque TryFrom when full
+    "RUSTSEC-2026-0580", # treiber stack race
+    "RUSTSEC-2026-0581", # Deque::make_contiguous
+    "RUSTSEC-2026-0582", # IndexMap::insert at u16::MAX elements
+
+    # --- Test host only (not in the wasm) --------------------------------
+    # From soroban-env-host, which soroban-sdk pulls in only for the
+    # `testutils` dev-dependency used by `cargo test`. None appear in
+    # `cargo tree --target wasm32v1-none -e normal`.
+    "RUSTSEC-2026-0387", # crypto-bigint 0.5.5 timing (via elliptic-curve -> k256/p256); fix needs 0.7.6
+    "RUSTSEC-2026-0620", # curve25519-dalek 4.1.3/5.0.0 AVX-512 backend bug (via ed25519-dalek 2.x); fix needs 5.1.0
+    "RUSTSEC-2024-0436", # paste unmaintained (proc-macro via ark-ff, ark-bls12-381)
+
+    # --- In Cargo.lock but never built -----------------------------------
+    # chrono sits behind an optional feature that no target enables:
+    # `cargo tree --target all -e all -i chrono` prints nothing.
+    "RUSTSEC-2026-0543", # chrono unmaintained
+]

@@ -403,6 +403,7 @@ docs/
   OZ_POLICY_DESIGN.md design notes for an OpenZeppelin smart-account policy
   DAY_ROLLOVER.md UTC day rollover, the midnight 2× timeline, cap guidance
   EVENTS.md      event topics/data for indexers, with a decoded testnet example
+  KEY_MANAGEMENT.md  where owner and agent keys live, and how to rotate them
   MAINNET_CHECKLIST.md  audit, keys, monitoring, TTL keeper, runbook, caps
   DEPLOYMENTS.md  testnet deployments and their transaction hashes
   COSTS.md        measured resource costs and the list limits

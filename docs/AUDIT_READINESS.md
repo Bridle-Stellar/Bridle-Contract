@@ -75,7 +75,8 @@ From [THREAT_MODEL.md](THREAT_MODEL.md):
   a second transaction submitted by the relayer, so a compromised relayer,
   a facilitator, or a stolen agent key can move funds without asking it.
 - A stolen owner key controls everything; there is no recovery inside the
-  contract.
+  contract. Where each key should live and how to rotate it is in
+  [KEY_MANAGEMENT.md](KEY_MANAGEMENT.md).
 - Calendar-day caps allow up to 2× `daily_cap` around midnight UTC. The
   timeline and the mitigation advice are in
   [DAY_ROLLOVER.md](DAY_ROLLOVER.md).

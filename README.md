@@ -396,6 +396,7 @@ docs/
   THREAT_MODEL.md actors, trust boundaries, STRIDE, enforced vs recorded
   AUDIT_READINESS.md scope, invariants, limitations, Audit Bank checklist
   OZ_POLICY_DESIGN.md design notes for an OpenZeppelin smart-account policy
+  DAY_ROLLOVER.md UTC day rollover, the midnight 2× timeline, cap guidance
   DEPLOYMENTS.md  testnet deployments and their transaction hashes
   COSTS.md        measured resource costs and the list limits
   BUILD_VERIFICATION.md  how to check a deployed wasm against this source

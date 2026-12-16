@@ -75,7 +75,9 @@ From [THREAT_MODEL.md](THREAT_MODEL.md):
   a facilitator, or a stolen agent key can move funds without asking it.
 - A stolen owner key controls everything; there is no recovery inside the
   contract.
-- Calendar-day caps allow up to 2× `daily_cap` around midnight UTC.
+- Calendar-day caps allow up to 2× `daily_cap` around midnight UTC. The
+  timeline and the mitigation advice are in
+  [DAY_ROLLOVER.md](DAY_ROLLOVER.md).
 - No upgrade function: fixes need a new deployment and a new contract ID.
 - `category` on allowlist entries is stored but not enforced.
 - The wasm hash is reproducible only on the same OS, rustc and

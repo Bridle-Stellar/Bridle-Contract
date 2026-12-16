@@ -847,3 +847,63 @@ fn version_reports_the_crate_version_and_interface_revision() {
     assert_eq!(client.supported_interface(), 2);
     assert_eq!(client.supported_interface(), crate::INTERFACE_VERSION);
 }
+
+#[test]
+fn readding_a_removed_agent_works_and_daily_totals_are_unaffected() {
+    use crate::events::AgentAdded;
+    use soroban_sdk::{testutils::Events as _, Event};
+
+    let s = setup();
+    let agent2 = Address::generate(&s.env);
+
+    // Add second agent and spend 250 from both agents (500 total today).
+    s.client.add_agent(&agent2);
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &250),
+        SpendOutcome::Approved(_)
+    ));
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&agent2, &s.destination, &s.token, &250),
+        SpendOutcome::Approved(_)
+    ));
+    assert_eq!(s.client.get_spend_status().spent_today, 500);
+
+    // Remove `agent2`; daily spend counter remains at 500.
+    s.client.remove_agent(&agent2);
+    assert_eq!(s.client.get_spend_status().spent_today, 500);
+    assert_eq!(
+        s.client
+            .check_and_record_spend(&agent2, &s.destination, &s.token, &100),
+        SpendOutcome::Rejected(RejectReason::UnknownAgent)
+    );
+
+    // Re-adding `agent2` succeeds and emits `agent_added` again.
+    s.client.add_agent(&agent2);
+    assert_eq!(s.client.get_policy().agents.len(), 2);
+
+    let expected_event = AgentAdded {
+        owner: s.owner.clone(),
+        agent: agent2.clone(),
+    };
+    let events = s.env.events().all();
+    let last_event = events.events().last().unwrap().clone();
+    assert_eq!(last_event, expected_event.to_xdr(&s.env, &s.client.address));
+
+    // Daily counter was not reset by removing/re-adding `agent2` and continues from 500.
+    assert_eq!(s.client.get_spend_status().spent_today, 500);
+    assert_eq!(s.client.get_spend_status().remaining_today, 500);
+
+    let outcome = s
+        .client
+        .check_and_record_spend(&agent2, &s.destination, &s.token, &300);
+    match outcome {
+        SpendOutcome::Approved(receipt) => {
+            assert_eq!(receipt.spent_today, 800);
+            assert_eq!(receipt.remaining_today, 200);
+        }
+        SpendOutcome::Rejected(reason) => panic!("expected approval, got {:?}", reason),
+    }
+    assert_eq!(s.client.get_spend_status().spent_today, 800);
+}

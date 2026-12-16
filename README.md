@@ -1,5 +1,9 @@
 # Bridle Contract
 
+## Your First 10 Minutes with Soroban
+
+If you're new to Soroban and want to see how to approve and block spends, follow this tutorial to get started quickly.
+
 [![CI](https://github.com/Bridle-Stellar/Bridle-Contract/actions/workflows/ci.yml/badge.svg)](https://github.com/Bridle-Stellar/Bridle-Contract/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Testnet](https://img.shields.io/badge/testnet-deployed-brightgreen.svg)](docs/DEPLOYMENTS.md)
@@ -34,6 +38,22 @@ This repo is **only** the contract. There's no UI, no relayer/backend
 service, and no token custody here — see [Non-goals](#non-goals) below.
 
 ## Why Bridle
+
+### Your First 10 Minutes with Soroban
+
+1. **Install stellar-cli**: Follow the instructions [here](https://developers.stellar.org/docs/tools/cli) to install the Stellar CLI.
+2. **Set up your environment**: Make sure you have Rust and the necessary targets installed as per the [Contributing guidelines](CONTRIBUTING.md).
+3. **Run a test spend**: Use the following command to approve a spend:
+   ```bash
+   stellar-cli spend approve --amount 10 --recipient <recipient_address>
+   ```
+   This command will approve a spend of 10 units to the specified recipient.
+4. **Run a rejected spend**: To see a spend get rejected, use:
+   ```bash
+   stellar-cli spend reject --amount 10 --recipient <recipient_address>
+   ```
+   This command will attempt to reject a spend of 10 units to the specified recipient.
+5. **Check the results**: After running these commands, check the output to see the results of your transactions.
 
 AI agents are starting to pay for things on their own: API calls, data,
 compute, often through pay-per-request protocols like x402. Giving an

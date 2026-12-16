@@ -268,6 +268,9 @@ destination without decoding data payloads.
 | `ownership_transfer_cancelled` | **current_owner** | pending_owner | Pending transfer withdrawn. |
 | `ownership_transferred` | **previous_owner** | new_owner | Ownership transfer finalized. |
 
+For a full indexing walkthrough — fetch, filter, decode, and a real
+testnet example — see [docs/EVENTS.md](docs/EVENTS.md).
+
 ## Non-goals
 
 - No UI or dashboard (see [Bridle Frontend](https://github.com/Bridle-Stellar/Bridle-Frontend)).
@@ -397,6 +400,7 @@ docs/
   AUDIT_READINESS.md scope, invariants, limitations, Audit Bank checklist
   OZ_POLICY_DESIGN.md design notes for an OpenZeppelin smart-account policy
   DAY_ROLLOVER.md UTC day rollover, the midnight 2× timeline, cap guidance
+  EVENTS.md      event topics/data for indexers, with a decoded testnet example
   DEPLOYMENTS.md  testnet deployments and their transaction hashes
   COSTS.md        measured resource costs and the list limits
   BUILD_VERIFICATION.md  how to check a deployed wasm against this source

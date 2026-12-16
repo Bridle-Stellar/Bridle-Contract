@@ -35,6 +35,26 @@ service, and no token custody here — see [Non-goals](#non-goals) below.
 
 ## Why Bridle
 
+## Spend-Check Flow
+
+```mermaid
+sequenceDiagram
+    participant A as Agent
+    participant R as Relayer
+    participant C as Contract
+    participant T as Token
+
+    A->>R: Request to spend tokens
+    R->>C: Check spend authorization
+    alt Approved
+        C-->>R: Approval
+        R->>T: Transfer tokens
+    else Rejected
+        C-->>R: Rejection
+        R-->>A: Notify rejection
+    end
+```
+
 AI agents are starting to pay for things on their own: API calls, data,
 compute, often through pay-per-request protocols like x402. Giving an
 agent a funded wallet is like handing someone your card with no limit.

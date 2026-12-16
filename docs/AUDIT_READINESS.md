@@ -2,7 +2,8 @@
 
 **No audit of this contract has been done.** This page collects what an
 auditor (or the SCF Audit Bank readiness review) would need, and is honest
-about what is still missing.
+about what is still missing. The consolidated list of what blocks a mainnet
+deployment is in [MAINNET_CHECKLIST.md](MAINNET_CHECKLIST.md).
 
 ## Scope
 

@@ -7,7 +7,9 @@
 
 > **Status: testnet only, unaudited.** Don't use it to guard real funds.
 > Read the [threat model](docs/THREAT_MODEL.md) for what it does and
-> doesn't protect against.
+> doesn't protect against, and the
+> [mainnet checklist](docs/MAINNET_CHECKLIST.md) for the open items before
+> any mainnet deployment.
 
 The on-chain policy layer of **Bridle**. Bridle lets a human ("the owner")
 set spending guardrails for an autonomous AI agent's Stellar wallet; this
@@ -401,6 +403,7 @@ docs/
   OZ_POLICY_DESIGN.md design notes for an OpenZeppelin smart-account policy
   DAY_ROLLOVER.md UTC day rollover, the midnight 2× timeline, cap guidance
   EVENTS.md      event topics/data for indexers, with a decoded testnet example
+  MAINNET_CHECKLIST.md  audit, keys, monitoring, TTL keeper, runbook, caps
   DEPLOYMENTS.md  testnet deployments and their transaction hashes
   COSTS.md        measured resource costs and the list limits
   BUILD_VERIFICATION.md  how to check a deployed wasm against this source

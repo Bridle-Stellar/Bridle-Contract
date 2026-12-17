@@ -1186,3 +1186,73 @@ fn check_and_record_spend_succeeds_with_correct_agent_auth() {
         "spend counter must advance on approval"
     );
 }
+
+// =====================================================================
+// Issue #60 — a removed agent can no longer spend
+// =====================================================================
+
+/// Revoking an agent must take effect on the very next
+/// `check_and_record_spend` call.  This test adds a second agent, makes a
+/// successful spend with it to establish that it works, removes it, and
+/// then verifies:
+///  - the removed agent is rejected with `UnknownAgent`, and
+///  - the remaining agent is unaffected and can still spend, and
+///  - the removal does not alter the spend counter.
+#[test]
+fn removed_agent_can_no_longer_spend() {
+    let s = setup();
+    let agent2 = Address::generate(&s.env);
+
+    // Register a second agent.
+    s.client.add_agent(&agent2);
+    assert_eq!(s.client.get_policy().agents.len(), 2);
+
+    // Both agents can spend before removal.
+    let outcome = s
+        .client
+        .check_and_record_spend(&s.agent, &s.destination, &s.token, &50);
+    assert!(matches!(outcome, SpendOutcome::Approved(_)));
+
+    let outcome2 = s
+        .client
+        .check_and_record_spend(&agent2, &s.destination, &s.token, &50);
+    assert!(matches!(outcome2, SpendOutcome::Approved(_)));
+
+    let spent_before_removal = s.client.get_spend_status().spent_today;
+    assert_eq!(spent_before_removal, 100);
+
+    // Remove agent2.
+    s.client.remove_agent(&agent2);
+    assert_eq!(s.client.get_policy().agents.len(), 1);
+
+    // The removed agent is immediately rejected with UnknownAgent.
+    let rejected = s
+        .client
+        .check_and_record_spend(&agent2, &s.destination, &s.token, &50);
+    assert_eq!(
+        rejected,
+        SpendOutcome::Rejected(RejectReason::UnknownAgent),
+        "removed agent must be rejected with UnknownAgent"
+    );
+
+    // The spend counter must not have changed due to the rejected attempt.
+    assert_eq!(
+        s.client.get_spend_status().spent_today,
+        spent_before_removal,
+        "spend total must be unchanged after a removal-rejection"
+    );
+
+    // The remaining agent (s.agent) is completely unaffected.
+    let still_ok = s
+        .client
+        .check_and_record_spend(&s.agent, &s.destination, &s.token, &50);
+    assert!(
+        matches!(still_ok, SpendOutcome::Approved(_)),
+        "remaining agent must still be able to spend after the other is removed"
+    );
+    assert_eq!(
+        s.client.get_spend_status().spent_today,
+        spent_before_removal + 50,
+        "remaining agent's approved spend must advance the counter"
+    );
+}

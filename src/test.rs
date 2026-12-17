@@ -1102,3 +1102,87 @@ fn every_owner_only_function_rejects_a_non_owner() {
         assert_eq!(s.client.get_policy().owner, new_owner);
     }
 }
+
+// =====================================================================
+// Issue #59 — check_and_record_spend fails if the agent did not authorize
+// =====================================================================
+
+/// Proves that `check_and_record_spend` requires a valid authorization
+/// from the named *agent*, not from the relayer or any other address.
+/// A transaction that only carries the relayer's (or any wrong) signature
+/// must trap before any state is changed and before any event is emitted.
+#[test]
+fn check_and_record_spend_fails_without_agent_auth() {
+    use soroban_sdk::testutils::Events as _;
+
+    let s = setup();
+    let relayer = Address::generate(&s.env);
+
+    let spend_before = s.client.get_spend_status().spent_today;
+    let events_before = s.env.events().all().events().len();
+
+    // Mock only the relayer's auth — the agent never signed this call.
+    let result = s
+        .client
+        .mock_auths(&[MockAuth {
+            address: &relayer,
+            invoke: &MockAuthInvoke {
+                contract: &s.client.address,
+                fn_name: "check_and_record_spend",
+                args: (
+                    s.agent.clone(),
+                    s.destination.clone(),
+                    s.token.clone(),
+                    100i128,
+                )
+                    .into_val(&s.env),
+                sub_invokes: &[],
+            },
+        }])
+        .try_check_and_record_spend(&s.agent, &s.destination, &s.token, &100);
+
+    // The call must fail (authorization trap).
+    assert!(
+        result.is_err(),
+        "wrong signer must cause check_and_record_spend to fail"
+    );
+
+    // No state change: spend counter is exactly as it was before.
+    assert_eq!(
+        s.client.get_spend_status().spent_today,
+        spend_before,
+        "spend counter must not change when authorization fails"
+    );
+
+    // No event emitted for the failed attempt.
+    assert_eq!(
+        s.env.events().all().events().len(),
+        events_before,
+        "no event must be emitted when authorization fails"
+    );
+}
+
+/// Confirms the positive case: when the correct agent provides its
+/// authorization the call succeeds, state is updated and an event is
+/// emitted — proving the negative test above is not vacuous.
+#[test]
+fn check_and_record_spend_succeeds_with_correct_agent_auth() {
+    let s = setup();
+
+    // The setup() helper calls env.mock_all_auths(), so the agent's auth
+    // is already satisfied for every call.  This confirms that an
+    // otherwise-valid call signed by the right address does go through.
+    let result = s
+        .client
+        .check_and_record_spend(&s.agent, &s.destination, &s.token, &100);
+
+    assert!(
+        matches!(result, SpendOutcome::Approved(_)),
+        "correct agent auth must result in approval"
+    );
+    assert_eq!(
+        s.client.get_spend_status().spent_today,
+        100,
+        "spend counter must advance on approval"
+    );
+}

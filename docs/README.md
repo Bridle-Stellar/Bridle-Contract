@@ -22,3 +22,4 @@ Start with the [root README](../README.md) for what Bridle is and how to build i
 | [DEPLOYMENTS.md](DEPLOYMENTS.md) | Every testnet deployment, with contract IDs and transaction hashes you can check on an explorer. | Integrator, auditor |
 | [BUILD_VERIFICATION.md](BUILD_VERIFICATION.md) | How to rebuild the wasm and check its hash against a deployed contract. | Auditor, integrator |
 | [OZ_POLICY_DESIGN.md](OZ_POLICY_DESIGN.md) | Design notes (not implemented) for running Bridle as an OpenZeppelin smart-account policy, and the gaps found. | Contributor, auditor |
+| [translations/ha/QUICKSTART.md](translations/ha/QUICKSTART.md) | Hausa translation of the quick start (build, deploy to testnet, example CLI calls). English is authoritative. | Owner, integrator |

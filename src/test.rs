@@ -912,3 +912,36 @@ fn i128_max_amount_overflowing_the_daily_sum_is_rejected_as_exceeds_daily_cap() 
     assert_eq!(real, SpendOutcome::Rejected(RejectReason::ExceedsDailyCap));
     assert_eq!(s.client.get_spend_status().spent_today, 100);
 }
+
+#[test]
+fn zero_and_negative_amounts_return_invalid_amount_on_spend_and_preview() {
+    use soroban_sdk::testutils::Events as _;
+
+    let s = setup();
+    s.client
+        .check_and_record_spend(&s.agent, &s.destination, &s.token, &100);
+
+    for amount in [0, -1, i128::MIN] {
+        let before = s.client.get_spend_status();
+
+        let preview = s
+            .client
+            .preview_spend(&s.agent, &s.destination, &s.token, &amount);
+        assert!(
+            s.env.events().all().events().is_empty(),
+            "preview_spend must not emit events for amount {amount}"
+        );
+        let real = s
+            .client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &amount);
+
+        assert_eq!(preview, SpendOutcome::Rejected(RejectReason::InvalidAmount));
+        assert_eq!(real, SpendOutcome::Rejected(RejectReason::InvalidAmount));
+
+        let after = s.client.get_spend_status();
+        assert_eq!(after.spent_today, before.spent_today);
+        assert_eq!(after.period_start, before.period_start);
+        assert_eq!(after.remaining_today, before.remaining_today);
+    }
+    assert_eq!(s.client.get_spend_status().spent_today, 100);
+}

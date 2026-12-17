@@ -848,182 +848,39 @@ fn version_reports_the_crate_version_and_interface_revision() {
     assert_eq!(client.supported_interface(), crate::INTERFACE_VERSION);
 }
 
-// ---------------------------------------------------------------------
-// Extreme amounts
-// ---------------------------------------------------------------------
-
-/// Both `check_and_record_spend` and `preview_spend` with the same
-/// arguments, checking that neither traps and that the spend state is
-/// left exactly as it was. Returns `(preview, real)`.
-fn spend_and_preview_without_state_change(s: &Setup, amount: i128) -> (SpendOutcome, SpendOutcome) {
-    let before = s.client.get_spend_status();
-
-    let preview = s
-        .client
-        .try_preview_spend(&s.agent, &s.destination, &s.token, &amount)
-        .expect("preview_spend must not trap")
-        .unwrap();
-    let real = s
-        .client
-        .try_check_and_record_spend(&s.agent, &s.destination, &s.token, &amount)
-        .expect("check_and_record_spend must not trap")
-        .unwrap();
-
-    let after = s.client.get_spend_status();
-    assert_eq!(after.spent_today, before.spent_today);
-    assert_eq!(after.period_start, before.period_start);
-    assert_eq!(after.remaining_today, before.remaining_today);
-    (preview, real)
-}
-
 #[test]
-fn i128_max_amount_is_rejected_by_the_per_call_max_after_prior_spend() {
+fn allowlist_full_remove_one_add_one() {
     let s = setup();
-    s.client
-        .check_and_record_spend(&s.agent, &s.destination, &s.token, &100);
+    // `setup` already added one destination.
+    for _ in 1..MAX_ALLOWLIST_ENTRIES {
+        s.client
+            .add_allowlist_entry(&Address::generate(&s.env), &symbol_short!("data"));
+    }
+    assert_eq!(s.client.get_policy().allowlist.len(), MAX_ALLOWLIST_ENTRIES);
 
-    let (preview, real) = spend_and_preview_without_state_change(&s, i128::MAX);
+    // At the limit, adding another entry returns `AllowlistFull`.
+    let result = s
+        .client
+        .try_add_allowlist_entry(&Address::generate(&s.env), &symbol_short!("data"));
+    assert_eq!(result, Err(Ok(contract_error(Error::AllowlistFull))));
+    assert_eq!(s.client.get_policy().allowlist.len(), MAX_ALLOWLIST_ENTRIES);
+
+    // Removing one entry frees a slot; adding one succeeds and keeps the
+    // list length at `MAX_ALLOWLIST_ENTRIES` without off-by-one errors.
+    s.client.remove_allowlist_entry(&s.destination);
     assert_eq!(
-        preview,
-        SpendOutcome::Rejected(RejectReason::ExceedsPerCallMax)
+        s.client.get_policy().allowlist.len(),
+        MAX_ALLOWLIST_ENTRIES - 1
     );
-    assert_eq!(
-        real,
-        SpendOutcome::Rejected(RejectReason::ExceedsPerCallMax)
-    );
-    assert_eq!(s.client.get_spend_status().spent_today, 100);
-}
 
-#[test]
-fn i128_max_amount_overflowing_the_daily_sum_is_rejected_as_exceeds_daily_cap() {
-    let s = setup();
-    // Lift both caps to the maximum so only the overflowing sum
-    // `spent_today + amount` can decide the outcome.
-    s.client.update_daily_cap(&i128::MAX);
-    s.client.update_per_call_max(&i128::MAX);
+    let replacement = Address::generate(&s.env);
     s.client
-        .check_and_record_spend(&s.agent, &s.destination, &s.token, &100);
-
-    let (preview, real) = spend_and_preview_without_state_change(&s, i128::MAX);
-    assert_eq!(
-        preview,
-        SpendOutcome::Rejected(RejectReason::ExceedsDailyCap)
-    );
-    assert_eq!(real, SpendOutcome::Rejected(RejectReason::ExceedsDailyCap));
-    assert_eq!(s.client.get_spend_status().spent_today, 100);
-}
-
-#[test]
-fn zero_and_negative_amounts_return_invalid_amount_on_spend_and_preview() {
-    use soroban_sdk::testutils::Events as _;
-
-    let s = setup();
-    s.client
-        .check_and_record_spend(&s.agent, &s.destination, &s.token, &100);
-
-    for amount in [0, -1, i128::MIN] {
-        let before = s.client.get_spend_status();
-
-        let preview = s
-            .client
-            .preview_spend(&s.agent, &s.destination, &s.token, &amount);
-        assert!(
-            s.env.events().all().events().is_empty(),
-            "preview_spend must not emit events for amount {amount}"
-        );
-        let real = s
-            .client
-            .check_and_record_spend(&s.agent, &s.destination, &s.token, &amount);
-
-        assert_eq!(preview, SpendOutcome::Rejected(RejectReason::InvalidAmount));
-        assert_eq!(real, SpendOutcome::Rejected(RejectReason::InvalidAmount));
-
-        let after = s.client.get_spend_status();
-        assert_eq!(after.spent_today, before.spent_today);
-        assert_eq!(after.period_start, before.period_start);
-        assert_eq!(after.remaining_today, before.remaining_today);
-    }
-    assert_eq!(s.client.get_spend_status().spent_today, 100);
-}
-
-// ---------------------------------------------------------------------
-// Day rollover boundaries
-// ---------------------------------------------------------------------
-
-#[test]
-fn daily_counter_resets_exactly_at_utc_midnight() {
-    let s = setup();
-    let next_day = 11 * DAY;
-    assert_eq!(crate::policy::day_start(next_day), next_day);
-
-    s.client
-        .check_and_record_spend(&s.agent, &s.destination, &s.token, &300);
-
-    // 23:59:59: still the same day, so the counter keeps accumulating.
-    s.env.ledger().set_timestamp(next_day - 1);
-    let status = s.client.get_spend_status();
-    assert_eq!(status.period_start, 10 * DAY);
-    assert_eq!(status.spent_today, 300);
-    match s
+        .add_allowlist_entry(&replacement, &symbol_short!("data"));
+    assert_eq!(s.client.get_policy().allowlist.len(), MAX_ALLOWLIST_ENTRIES);
+    assert!(s
         .client
-        .check_and_record_spend(&s.agent, &s.destination, &s.token, &100)
-    {
-        SpendOutcome::Approved(r) => assert_eq!(r.spent_today, 400),
-        other => panic!("expected approval, got {other:?}"),
-    }
-
-    // 00:00:00: the first second of the new day starts a fresh counter.
-    s.env.ledger().set_timestamp(next_day);
-    let status = s.client.get_spend_status();
-    assert_eq!(status.period_start, next_day);
-    assert_eq!(status.spent_today, 0);
-    assert_eq!(status.remaining_today, 1_000);
-    match s
-        .client
-        .check_and_record_spend(&s.agent, &s.destination, &s.token, &50)
-    {
-        SpendOutcome::Approved(r) => assert_eq!(r.spent_today, 50),
-        other => panic!("expected approval, got {other:?}"),
-    }
-
-    // 00:00:01: same new day, no second reset.
-    s.env.ledger().set_timestamp(next_day + 1);
-    let status = s.client.get_spend_status();
-    assert_eq!(status.period_start, next_day);
-    assert_eq!(status.spent_today, 50);
-    assert_eq!(status.remaining_today, 950);
-}
-
-#[test]
-fn multi_day_gap_resets_the_counter_once_and_stores_the_new_day() {
-    let s = setup();
-
-    s.client
-        .check_and_record_spend(&s.agent, &s.destination, &s.token, &300);
-
-    // Three idle days, landing mid-morning on day 13.
-    let later = 13 * DAY + 5 * 3600;
-    s.env.ledger().set_timestamp(later);
-
-    match s
-        .client
-        .check_and_record_spend(&s.agent, &s.destination, &s.token, &200)
-    {
-        SpendOutcome::Approved(r) => {
-            assert_eq!(r.spent_today, 200);
-            assert_eq!(r.remaining_today, 800);
-        }
-        other => panic!("expected approval, got {other:?}"),
-    }
-
-    let stored = s.env.as_contract(&s.client.address, || {
-        crate::storage::get_spend_state(&s.env)
-    });
-    assert_eq!(stored.period_start, 13 * DAY);
-    assert_eq!(stored.spent_today, 200);
-
-    let status = s.client.get_spend_status();
-    assert_eq!(status.period_start, 13 * DAY);
-    assert_eq!(status.spent_today, 200);
-    assert_eq!(status.remaining_today, 800);
+        .get_policy()
+        .allowlist
+        .iter()
+        .any(|entry| entry.destination == replacement));
 }

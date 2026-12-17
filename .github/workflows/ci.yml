@@ -54,6 +54,20 @@ jobs:
           path: target/wasm32v1-none/release/bridle_contract.wasm
           if-no-files-found: error
 
+  # Builds the API docs; any rustdoc warning (e.g. a broken intra-doc
+  # link) fails the job.
+  docs:
+    name: cargo doc
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build docs
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps --document-private-items
+
   # Fails on any RustSec advisory (vulnerability, unmaintained or yanked
   # crate) affecting Cargo.lock.
   audit:

@@ -335,6 +335,13 @@ cargo build --target wasm32v1-none --release
 The optimized artifact lands at
 `target/wasm32v1-none/release/bridle_contract.wasm`.
 
+Build and open the API docs (every module, including private ones,
+with its summary). CI builds them with warnings denied:
+
+```bash
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items --open
+```
+
 ## Deploy to Testnet
 
 A live testnet deployment, with every command and transaction hash, is
@@ -405,6 +412,9 @@ stellar contract invoke --id $CONTRACT_ID --source new_owner --network testnet -
 
 ## Project layout
 
+The [documentation index](docs/README.md) lists every document in `docs/`
+with a one-line description and its audience.
+
 ```
 Cargo.toml
 src/
@@ -417,6 +427,7 @@ src/
   test_props.rs  seeded randomized invariant tests
   cost_report.rs worst-case resource report (ignored by default)
 docs/
+  README.md       index of every document below and who it is for
   INTERFACE.md    exact ScVal encoding of returns, events, errors
   THREAT_MODEL.md actors, trust boundaries, STRIDE, enforced vs recorded
   AUDIT_READINESS.md scope, invariants, limitations, Audit Bank checklist

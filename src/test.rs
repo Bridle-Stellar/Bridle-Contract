@@ -847,3 +847,258 @@ fn version_reports_the_crate_version_and_interface_revision() {
     assert_eq!(client.supported_interface(), 2);
     assert_eq!(client.supported_interface(), crate::INTERFACE_VERSION);
 }
+
+// =====================================================================
+// Issue #58 — every owner-only function rejects a non-owner caller
+// =====================================================================
+
+/// Proves that the owner role check in every owner-only function is real:
+/// presenting the agent's key (or any other non-owner key) is never enough
+/// to satisfy `owner.require_auth()`, regardless of which management
+/// function is called.  State after each failure must be identical to state
+/// before it.
+#[test]
+fn every_owner_only_function_rejects_a_non_owner() {
+    // We exercise each function individually with mock_auths so we can be
+    // precise about which address signed, then assert both that the call
+    // failed and that nothing was mutated.
+
+    // ── update_daily_cap ─────────────────────────────────────────────
+    {
+        let s = setup();
+        let cap_before = s.client.get_policy().daily_cap;
+        let result = s
+            .client
+            .mock_auths(&[MockAuth {
+                address: &s.agent,
+                invoke: &MockAuthInvoke {
+                    contract: &s.client.address,
+                    fn_name: "update_daily_cap",
+                    args: (2_000i128,).into_val(&s.env),
+                    sub_invokes: &[],
+                },
+            }])
+            .try_update_daily_cap(&2_000);
+        assert!(result.is_err(), "update_daily_cap must reject non-owner");
+        assert_eq!(
+            s.client.get_policy().daily_cap,
+            cap_before,
+            "daily_cap must not change on rejected call"
+        );
+    }
+
+    // ── update_per_call_max ───────────────────────────────────────────
+    {
+        let s = setup();
+        let max_before = s.client.get_policy().per_call_max;
+        let result = s
+            .client
+            .mock_auths(&[MockAuth {
+                address: &s.agent,
+                invoke: &MockAuthInvoke {
+                    contract: &s.client.address,
+                    fn_name: "update_per_call_max",
+                    args: (50i128,).into_val(&s.env),
+                    sub_invokes: &[],
+                },
+            }])
+            .try_update_per_call_max(&50);
+        assert!(result.is_err(), "update_per_call_max must reject non-owner");
+        assert_eq!(
+            s.client.get_policy().per_call_max,
+            max_before,
+            "per_call_max must not change on rejected call"
+        );
+    }
+
+    // ── set_kill_switch ───────────────────────────────────────────────
+    {
+        let s = setup();
+        let ks_before = s.client.get_policy().kill_switch;
+        let result = s
+            .client
+            .mock_auths(&[MockAuth {
+                address: &s.agent,
+                invoke: &MockAuthInvoke {
+                    contract: &s.client.address,
+                    fn_name: "set_kill_switch",
+                    args: (true,).into_val(&s.env),
+                    sub_invokes: &[],
+                },
+            }])
+            .try_set_kill_switch(&true);
+        assert!(result.is_err(), "set_kill_switch must reject non-owner");
+        assert_eq!(
+            s.client.get_policy().kill_switch,
+            ks_before,
+            "kill_switch must not change on rejected call"
+        );
+    }
+
+    // ── add_allowlist_entry ───────────────────────────────────────────
+    {
+        let s = setup();
+        let len_before = s.client.get_policy().allowlist.len();
+        let new_dest = Address::generate(&s.env);
+        let result = s
+            .client
+            .mock_auths(&[MockAuth {
+                address: &s.agent,
+                invoke: &MockAuthInvoke {
+                    contract: &s.client.address,
+                    fn_name: "add_allowlist_entry",
+                    args: (new_dest.clone(), symbol_short!("api")).into_val(&s.env),
+                    sub_invokes: &[],
+                },
+            }])
+            .try_add_allowlist_entry(&new_dest, &symbol_short!("api"));
+        assert!(result.is_err(), "add_allowlist_entry must reject non-owner");
+        assert_eq!(
+            s.client.get_policy().allowlist.len(),
+            len_before,
+            "allowlist must not grow on rejected call"
+        );
+    }
+
+    // ── remove_allowlist_entry ────────────────────────────────────────
+    {
+        let s = setup();
+        let len_before = s.client.get_policy().allowlist.len();
+        let result = s
+            .client
+            .mock_auths(&[MockAuth {
+                address: &s.agent,
+                invoke: &MockAuthInvoke {
+                    contract: &s.client.address,
+                    fn_name: "remove_allowlist_entry",
+                    args: (s.destination.clone(),).into_val(&s.env),
+                    sub_invokes: &[],
+                },
+            }])
+            .try_remove_allowlist_entry(&s.destination);
+        assert!(
+            result.is_err(),
+            "remove_allowlist_entry must reject non-owner"
+        );
+        assert_eq!(
+            s.client.get_policy().allowlist.len(),
+            len_before,
+            "allowlist must not shrink on rejected call"
+        );
+    }
+
+    // ── add_agent ─────────────────────────────────────────────────────
+    {
+        let s = setup();
+        let agents_before = s.client.get_policy().agents.len();
+        let new_agent = Address::generate(&s.env);
+        let result = s
+            .client
+            .mock_auths(&[MockAuth {
+                address: &s.agent,
+                invoke: &MockAuthInvoke {
+                    contract: &s.client.address,
+                    fn_name: "add_agent",
+                    args: (new_agent.clone(),).into_val(&s.env),
+                    sub_invokes: &[],
+                },
+            }])
+            .try_add_agent(&new_agent);
+        assert!(result.is_err(), "add_agent must reject non-owner");
+        assert_eq!(
+            s.client.get_policy().agents.len(),
+            agents_before,
+            "agents must not grow on rejected call"
+        );
+    }
+
+    // ── remove_agent ─────────────────────────────────────────────────
+    // Add a second agent first (using the real owner) so removal is
+    // otherwise valid; we're only testing the auth check here.
+    {
+        let s = setup();
+        let agent2 = Address::generate(&s.env);
+        s.client.add_agent(&agent2);
+        let agents_before = s.client.get_policy().agents.len();
+
+        let result = s
+            .client
+            .mock_auths(&[MockAuth {
+                address: &s.agent,
+                invoke: &MockAuthInvoke {
+                    contract: &s.client.address,
+                    fn_name: "remove_agent",
+                    args: (agent2.clone(),).into_val(&s.env),
+                    sub_invokes: &[],
+                },
+            }])
+            .try_remove_agent(&agent2);
+        assert!(result.is_err(), "remove_agent must reject non-owner");
+        assert_eq!(
+            s.client.get_policy().agents.len(),
+            agents_before,
+            "agents must not shrink on rejected call"
+        );
+    }
+
+    // ── transfer_ownership ────────────────────────────────────────────
+    {
+        let s = setup();
+        let new_owner = Address::generate(&s.env);
+        let result = s
+            .client
+            .mock_auths(&[MockAuth {
+                address: &s.agent,
+                invoke: &MockAuthInvoke {
+                    contract: &s.client.address,
+                    fn_name: "transfer_ownership",
+                    args: (new_owner.clone(),).into_val(&s.env),
+                    sub_invokes: &[],
+                },
+            }])
+            .try_transfer_ownership(&new_owner);
+        assert!(result.is_err(), "transfer_ownership must reject non-owner");
+        // Owner is unchanged.
+        assert_eq!(
+            s.client.get_policy().owner,
+            s.owner,
+            "owner must not change on rejected transfer_ownership"
+        );
+    }
+
+    // ── cancel_ownership_transfer ─────────────────────────────────────
+    // Requires a pending transfer to be present, so we set one up with
+    // the real owner first.
+    {
+        let s = setup();
+        let new_owner = Address::generate(&s.env);
+        s.client.transfer_ownership(&new_owner);
+
+        let result = s
+            .client
+            .mock_auths(&[MockAuth {
+                address: &s.agent,
+                invoke: &MockAuthInvoke {
+                    contract: &s.client.address,
+                    fn_name: "cancel_ownership_transfer",
+                    args: ().into_val(&s.env),
+                    sub_invokes: &[],
+                },
+            }])
+            .try_cancel_ownership_transfer();
+        assert!(
+            result.is_err(),
+            "cancel_ownership_transfer must reject non-owner"
+        );
+        // The pending transfer is still there.
+        assert_eq!(
+            s.client.get_policy().owner,
+            s.owner,
+            "owner must not change when cancel is rejected"
+        );
+        // Confirm the pending transfer was not cleared: new_owner can still
+        // accept it.
+        s.client.accept_ownership();
+        assert_eq!(s.client.get_policy().owner, new_owner);
+    }
+}

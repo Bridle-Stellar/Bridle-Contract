@@ -884,3 +884,68 @@ fn allowlist_full_remove_one_add_one() {
         .iter()
         .any(|entry| entry.destination == replacement));
 }
+
+// ---------------------------------------------------------------------
+// Batch allowlist adds (#91).
+// ---------------------------------------------------------------------
+
+use crate::storage::AllowlistEntry;
+
+fn entries(env: &Env, n: u32) -> soroban_sdk::Vec<AllowlistEntry> {
+    let mut v = soroban_sdk::Vec::new(env);
+    for _ in 0..n {
+        v.push_back(AllowlistEntry {
+            destination: Address::generate(env),
+            category: symbol_short!("data"),
+        });
+    }
+    v
+}
+
+#[test]
+fn batch_add_stores_every_entry_and_emits_one_event_each() {
+    use soroban_sdk::testutils::Events as _;
+    let s = setup();
+    let batch = entries(&s.env, 3);
+    s.client.add_allowlist_entries(&batch);
+
+    assert_eq!(s.env.events().all().events().len(), 3);
+    let allowlist = s.client.get_policy().allowlist;
+    assert_eq!(allowlist.len(), 4);
+    for entry in batch.iter() {
+        assert!(allowlist.iter().any(|e| e.destination == entry.destination));
+    }
+}
+
+#[test]
+fn batch_add_is_all_or_nothing_on_a_duplicate() {
+    let s = setup();
+    let mut batch = entries(&s.env, 2);
+    batch.push_back(AllowlistEntry {
+        destination: s.destination.clone(),
+        category: symbol_short!("data"),
+    });
+    let result = s.client.try_add_allowlist_entries(&batch);
+    assert_eq!(result, Err(Ok(contract_error(Error::DestinationAlreadyAllowed))));
+    assert_eq!(s.client.get_policy().allowlist.len(), 1);
+
+    // A destination repeated inside the batch is rejected the same way.
+    let mut batch = entries(&s.env, 1);
+    batch.push_back(batch.get(0).unwrap());
+    let result = s.client.try_add_allowlist_entries(&batch);
+    assert_eq!(result, Err(Ok(contract_error(Error::DestinationAlreadyAllowed))));
+    assert_eq!(s.client.get_policy().allowlist.len(), 1);
+}
+
+#[test]
+fn batch_add_enforces_the_allowlist_limit_atomically() {
+    let s = setup();
+    // `setup` already added one destination, so one more than this overflows.
+    let too_many = entries(&s.env, MAX_ALLOWLIST_ENTRIES);
+    let result = s.client.try_add_allowlist_entries(&too_many);
+    assert_eq!(result, Err(Ok(contract_error(Error::AllowlistFull))));
+    assert_eq!(s.client.get_policy().allowlist.len(), 1);
+
+    s.client.add_allowlist_entries(&entries(&s.env, MAX_ALLOWLIST_ENTRIES - 1));
+    assert_eq!(s.client.get_policy().allowlist.len(), MAX_ALLOWLIST_ENTRIES);
+}

@@ -187,6 +187,15 @@ so the two cannot disagree for the same ledger state.
   check.
 - **Note:** `category` is stored but not read by any rule in v0.x.
 
+### `add_allowlist_entries(entries)`
+
+- **Auth:** stored owner.
+- **Storage:** reads `Owner`, `Allowlist`; writes `Allowlist` once. Bumps TTL.
+- **Events:** one `allowlist_entry_added(destination)` per entry, in order.
+- **Errors:** same as `add_allowlist_entry`, checked per entry; a
+  destination repeated within the batch is `4 DestinationAlreadyAllowed`.
+  All-or-nothing: on any error nothing is stored and no event is emitted.
+
 ### `remove_allowlist_entry(destination)`
 
 - **Auth:** stored owner.

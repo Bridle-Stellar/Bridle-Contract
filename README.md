@@ -1,5 +1,8 @@
 # Bridle Contract
 
+## FAQ
+
+For common questions and answers, please refer to the [FAQ](docs/FAQ.md).
 ## Your First 10 Minutes with Soroban
 
 If you're new to Soroban and want to see how to approve and block spends, follow this tutorial to get started quickly.

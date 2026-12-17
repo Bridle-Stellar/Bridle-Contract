@@ -847,3 +847,40 @@ fn version_reports_the_crate_version_and_interface_revision() {
     assert_eq!(client.supported_interface(), 2);
     assert_eq!(client.supported_interface(), crate::INTERFACE_VERSION);
 }
+
+#[test]
+fn allowlist_full_remove_one_add_one() {
+    let s = setup();
+    // `setup` already added one destination.
+    for _ in 1..MAX_ALLOWLIST_ENTRIES {
+        s.client
+            .add_allowlist_entry(&Address::generate(&s.env), &symbol_short!("data"));
+    }
+    assert_eq!(s.client.get_policy().allowlist.len(), MAX_ALLOWLIST_ENTRIES);
+
+    // At the limit, adding another entry returns `AllowlistFull`.
+    let result = s
+        .client
+        .try_add_allowlist_entry(&Address::generate(&s.env), &symbol_short!("data"));
+    assert_eq!(result, Err(Ok(contract_error(Error::AllowlistFull))));
+    assert_eq!(s.client.get_policy().allowlist.len(), MAX_ALLOWLIST_ENTRIES);
+
+    // Removing one entry frees a slot; adding one succeeds and keeps the
+    // list length at `MAX_ALLOWLIST_ENTRIES` without off-by-one errors.
+    s.client.remove_allowlist_entry(&s.destination);
+    assert_eq!(
+        s.client.get_policy().allowlist.len(),
+        MAX_ALLOWLIST_ENTRIES - 1
+    );
+
+    let replacement = Address::generate(&s.env);
+    s.client
+        .add_allowlist_entry(&replacement, &symbol_short!("data"));
+    assert_eq!(s.client.get_policy().allowlist.len(), MAX_ALLOWLIST_ENTRIES);
+    assert!(s
+        .client
+        .get_policy()
+        .allowlist
+        .iter()
+        .any(|entry| entry.destination == replacement));
+}

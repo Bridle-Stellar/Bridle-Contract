@@ -1256,3 +1256,104 @@ fn removed_agent_can_no_longer_spend() {
         "remaining agent's approved spend must advance the counter"
     );
 }
+
+// =====================================================================
+// Issue #56 — preview_spend writes nothing for every outcome
+// =====================================================================
+
+/// For every possible [`SpendOutcome`] (approved + each of the seven
+/// [`RejectReason`] variants), assert that `preview_spend`:
+///  - produces no events,
+///  - does not change the spend counter or the period start, and
+///  - does not change the instance TTL.
+///
+/// This satisfies the requirement that `preview_spend` is a pure
+/// read-only dry run with zero side effects for every code path.
+#[test]
+fn preview_spend_writes_nothing_for_every_outcome() {
+    use soroban_sdk::testutils::Events as _;
+
+    let s = setup();
+    let stranger_agent = Address::generate(&s.env);
+    let stranger_dest = Address::generate(&s.env);
+    let other_token = Address::generate(&s.env);
+
+    // Helper: snapshot the state we care about, call preview_spend, then
+    // assert nothing changed.
+    let assert_no_side_effects =
+        |agent: &Address, dest: &Address, token: &Address, amount: i128, label: &str| {
+            // Snapshot before.
+            let status_before = s.client.get_spend_status();
+            let ttl_before = instance_ttl(&s);
+            let events_before_len = s.env.events().all().events().len();
+
+            // Call preview_spend.
+            let _outcome = s.client.preview_spend(agent, dest, token, &amount);
+
+            // No new events.
+            assert_eq!(
+                s.env.events().all().events().len(),
+                events_before_len,
+                "[{label}] preview_spend must not emit events"
+            );
+
+            // Spend state is unchanged.
+            let status_after = s.client.get_spend_status();
+            assert_eq!(
+                status_after.spent_today, status_before.spent_today,
+                "[{label}] preview_spend must not change spent_today"
+            );
+            assert_eq!(
+                status_after.period_start, status_before.period_start,
+                "[{label}] preview_spend must not change period_start"
+            );
+
+            // TTL is unchanged.
+            assert_eq!(
+                instance_ttl(&s),
+                ttl_before,
+                "[{label}] preview_spend must not extend the TTL"
+            );
+        };
+
+    // 1. Approved ──────────────────────────────────────────────────────
+    assert_no_side_effects(&s.agent, &s.destination, &s.token, 100, "Approved");
+
+    // 2. InvalidAmount ─────────────────────────────────────────────────
+    assert_no_side_effects(&s.agent, &s.destination, &s.token, 0, "InvalidAmount(0)");
+    assert_no_side_effects(&s.agent, &s.destination, &s.token, -1, "InvalidAmount(-1)");
+
+    // 3. UnknownAgent ──────────────────────────────────────────────────
+    assert_no_side_effects(&stranger_agent, &s.destination, &s.token, 1, "UnknownAgent");
+
+    // 4. KillSwitchActive ──────────────────────────────────────────────
+    s.client.set_kill_switch(&true);
+    assert_no_side_effects(&s.agent, &s.destination, &s.token, 1, "KillSwitchActive");
+    s.client.set_kill_switch(&false);
+
+    // 5. WrongToken ────────────────────────────────────────────────────
+    assert_no_side_effects(&s.agent, &s.destination, &other_token, 1, "WrongToken");
+
+    // 6. DestinationNotAllowed ─────────────────────────────────────────
+    assert_no_side_effects(
+        &s.agent,
+        &stranger_dest,
+        &s.token,
+        1,
+        "DestinationNotAllowed",
+    );
+
+    // 7. ExceedsPerCallMax ─────────────────────────────────────────────
+    assert_no_side_effects(&s.agent, &s.destination, &s.token, 301, "ExceedsPerCallMax");
+
+    // 8. ExceedsDailyCap ───────────────────────────────────────────────
+    // Fill the daily budget (3 × 300 = 900 of 1_000) with real spends
+    // so the next preview — 200, which would put us at 1_100 — hits the
+    // cap.  The real spends themselves change state, but the subsequent
+    // *preview* must not.
+    for _ in 0..3 {
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &300);
+    }
+    assert_no_side_effects(&s.agent, &s.destination, &s.token, 200, "ExceedsDailyCap");
+}

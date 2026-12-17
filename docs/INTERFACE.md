@@ -1,5 +1,42 @@
 # On-chain interface reference
 
+## RejectReason Examples
+
+### 1. Insufficient Funds
+**Policy:** The agent must have enough balance to cover the requested spend.
+**Request:** Spend 100 units.
+**Outcome:** Rejected if balance < 100.
+
+### 2. Daily Cap Exceeded
+**Policy:** The agent's daily spend cap must not be exceeded.
+**Request:** Spend 200 units when daily cap is 150.
+**Outcome:** Rejected.
+
+### 3. Not Allowed
+**Policy:** The agent is not allowed to make this spend.
+**Request:** Spend 50 units when agent is blacklisted.
+**Outcome:** Rejected.
+
+### 4. Invalid Request
+**Policy:** The request must be valid and well-formed.
+**Request:** Spend -10 units.
+**Outcome:** Rejected due to invalid amount.
+
+### 5. Not Active
+**Policy:** The agent must be active to make a spend.
+**Request:** Spend 30 units when agent is inactive.
+**Outcome:** Rejected.
+
+### 6. Policy Violation
+**Policy:** The spend must comply with all policies.
+**Request:** Spend 100 units when policy prohibits it.
+**Outcome:** Rejected.
+
+### 7. Other Reasons
+**Policy:** Any other custom policy reasons.
+**Request:** Spend 50 units under a custom policy.
+**Outcome:** Rejected if custom policy fails.
+
 This is the exact wire format of everything the contract returns and emits,
 for anyone decoding it off-chain (Bridle Backend, indexers, dashboards).
 It's taken from two sources, not written from memory:

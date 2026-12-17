@@ -103,6 +103,7 @@ These are how soroban-sdk maps the Rust types in this contract onto
 | `update_daily_cap` | `new_cap: i128` | `()` |
 | `update_per_call_max` | `new_max: i128` | `()` |
 | `add_allowlist_entry` | `destination: Address, category: Symbol` | `()` |
+| `add_allowlist_entries` | `entries: Vec<AllowlistEntry>` | `()` |
 | `remove_allowlist_entry` | `destination: Address` | `()` |
 | `add_agent` | `agent: Address` | `()` |
 | `remove_agent` | `agent: Address` | `()` |
@@ -349,13 +350,13 @@ surface as `Error(Contract, #N)`.
 | 1 | `AlreadyInitialized` | `initialize` |
 | 2 | `NotInitialized` | any call before `initialize` |
 | 3 | `NonPositiveAmount` | `initialize`, `update_daily_cap`, `update_per_call_max` |
-| 4 | `DestinationAlreadyAllowed` | `add_allowlist_entry` |
+| 4 | `DestinationAlreadyAllowed` | `add_allowlist_entry`, `add_allowlist_entries` |
 | 5 | `DestinationNotFound` | `remove_allowlist_entry` |
 | 6 | `AgentAlreadyRegistered` | `add_agent` |
 | 7 | `AgentNotFound` | `remove_agent` |
 | 8 | `CannotRemoveLastAgent` | `remove_agent` |
 | 9 | `NoPendingOwner` | `accept_ownership`, `cancel_ownership_transfer` |
-| 10 | `AllowlistFull` | `add_allowlist_entry` when 50 destinations are already allowlisted |
+| 10 | `AllowlistFull` | `add_allowlist_entry` / `add_allowlist_entries` when 50 destinations are already allowlisted |
 | 11 | `AgentLimitReached` | `add_agent` when 10 agents are already registered |
 | 12 | `PendingOwnerExpired` | `accept_ownership` after the proposal's `expires_at_ledger` |
 

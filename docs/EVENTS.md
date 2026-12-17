@@ -40,7 +40,7 @@ output, and addresses are `G…` (account) or `C…` (contract).
 | `daily_cap_updated` | none | `new_cap: i128` | `update_daily_cap` |
 | `per_call_max_updated` | none | `new_max: i128` | `update_per_call_max` |
 | `kill_switch_toggled` | none | `active: bool` | `set_kill_switch` |
-| `allowlist_entry_added` | `destination: Address` | `category: Symbol` | `add_allowlist_entry` |
+| `allowlist_entry_added` | `destination: Address` | `category: Symbol` | `add_allowlist_entry`, `add_allowlist_entries` |
 | `allowlist_entry_removed` | `destination: Address` | none (empty map) | `remove_allowlist_entry` |
 | `agent_added` | `agent: Address` | none (empty map) | `add_agent` |
 | `agent_removed` | `agent: Address` | none (empty map) | `remove_agent` |

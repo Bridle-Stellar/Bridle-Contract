@@ -945,3 +945,51 @@ fn zero_and_negative_amounts_return_invalid_amount_on_spend_and_preview() {
     }
     assert_eq!(s.client.get_spend_status().spent_today, 100);
 }
+
+// ---------------------------------------------------------------------
+// Day rollover boundaries
+// ---------------------------------------------------------------------
+
+#[test]
+fn daily_counter_resets_exactly_at_utc_midnight() {
+    let s = setup();
+    let next_day = 11 * DAY;
+    assert_eq!(crate::policy::day_start(next_day), next_day);
+
+    s.client
+        .check_and_record_spend(&s.agent, &s.destination, &s.token, &300);
+
+    // 23:59:59: still the same day, so the counter keeps accumulating.
+    s.env.ledger().set_timestamp(next_day - 1);
+    let status = s.client.get_spend_status();
+    assert_eq!(status.period_start, 10 * DAY);
+    assert_eq!(status.spent_today, 300);
+    match s
+        .client
+        .check_and_record_spend(&s.agent, &s.destination, &s.token, &100)
+    {
+        SpendOutcome::Approved(r) => assert_eq!(r.spent_today, 400),
+        other => panic!("expected approval, got {other:?}"),
+    }
+
+    // 00:00:00: the first second of the new day starts a fresh counter.
+    s.env.ledger().set_timestamp(next_day);
+    let status = s.client.get_spend_status();
+    assert_eq!(status.period_start, next_day);
+    assert_eq!(status.spent_today, 0);
+    assert_eq!(status.remaining_today, 1_000);
+    match s
+        .client
+        .check_and_record_spend(&s.agent, &s.destination, &s.token, &50)
+    {
+        SpendOutcome::Approved(r) => assert_eq!(r.spent_today, 50),
+        other => panic!("expected approval, got {other:?}"),
+    }
+
+    // 00:00:01: same new day, no second reset.
+    s.env.ledger().set_timestamp(next_day + 1);
+    let status = s.client.get_spend_status();
+    assert_eq!(status.period_start, next_day);
+    assert_eq!(status.spent_today, 50);
+    assert_eq!(status.remaining_today, 950);
+}

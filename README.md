@@ -335,6 +335,13 @@ cargo build --target wasm32v1-none --release
 The optimized artifact lands at
 `target/wasm32v1-none/release/bridle_contract.wasm`.
 
+Build and open the API docs (every module, including private ones,
+with its summary). CI builds them with warnings denied:
+
+```bash
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items --open
+```
+
 ## Deploy to Testnet
 
 A live testnet deployment, with every command and transaction hash, is

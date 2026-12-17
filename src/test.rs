@@ -847,3 +847,68 @@ fn version_reports_the_crate_version_and_interface_revision() {
     assert_eq!(client.supported_interface(), 2);
     assert_eq!(client.supported_interface(), crate::INTERFACE_VERSION);
 }
+
+// ---------------------------------------------------------------------
+// Extreme amounts
+// ---------------------------------------------------------------------
+
+/// Both `check_and_record_spend` and `preview_spend` with the same
+/// arguments, checking that neither traps and that the spend state is
+/// left exactly as it was. Returns `(preview, real)`.
+fn spend_and_preview_without_state_change(s: &Setup, amount: i128) -> (SpendOutcome, SpendOutcome) {
+    let before = s.client.get_spend_status();
+
+    let preview = s
+        .client
+        .try_preview_spend(&s.agent, &s.destination, &s.token, &amount)
+        .expect("preview_spend must not trap")
+        .unwrap();
+    let real = s
+        .client
+        .try_check_and_record_spend(&s.agent, &s.destination, &s.token, &amount)
+        .expect("check_and_record_spend must not trap")
+        .unwrap();
+
+    let after = s.client.get_spend_status();
+    assert_eq!(after.spent_today, before.spent_today);
+    assert_eq!(after.period_start, before.period_start);
+    assert_eq!(after.remaining_today, before.remaining_today);
+    (preview, real)
+}
+
+#[test]
+fn i128_max_amount_is_rejected_by_the_per_call_max_after_prior_spend() {
+    let s = setup();
+    s.client
+        .check_and_record_spend(&s.agent, &s.destination, &s.token, &100);
+
+    let (preview, real) = spend_and_preview_without_state_change(&s, i128::MAX);
+    assert_eq!(
+        preview,
+        SpendOutcome::Rejected(RejectReason::ExceedsPerCallMax)
+    );
+    assert_eq!(
+        real,
+        SpendOutcome::Rejected(RejectReason::ExceedsPerCallMax)
+    );
+    assert_eq!(s.client.get_spend_status().spent_today, 100);
+}
+
+#[test]
+fn i128_max_amount_overflowing_the_daily_sum_is_rejected_as_exceeds_daily_cap() {
+    let s = setup();
+    // Lift both caps to the maximum so only the overflowing sum
+    // `spent_today + amount` can decide the outcome.
+    s.client.update_daily_cap(&i128::MAX);
+    s.client.update_per_call_max(&i128::MAX);
+    s.client
+        .check_and_record_spend(&s.agent, &s.destination, &s.token, &100);
+
+    let (preview, real) = spend_and_preview_without_state_change(&s, i128::MAX);
+    assert_eq!(
+        preview,
+        SpendOutcome::Rejected(RejectReason::ExceedsDailyCap)
+    );
+    assert_eq!(real, SpendOutcome::Rejected(RejectReason::ExceedsDailyCap));
+    assert_eq!(s.client.get_spend_status().spent_today, 100);
+}

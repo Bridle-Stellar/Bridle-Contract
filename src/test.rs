@@ -116,6 +116,38 @@ fn rejects_spend_over_per_call_max() {
 }
 
 #[test]
+fn approves_spend_exactly_equal_to_per_call_max_and_rejects_one_more() {
+    let s = setup();
+
+    // `setup` sets per_call_max to 300. One stroop over is rejected by
+    // both the preview and the real call, and records nothing.
+    assert_eq!(
+        s.client
+            .preview_spend(&s.agent, &s.destination, &s.token, &301),
+        SpendOutcome::Rejected(RejectReason::ExceedsPerCallMax)
+    );
+    assert_eq!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &301),
+        SpendOutcome::Rejected(RejectReason::ExceedsPerCallMax)
+    );
+    assert_eq!(s.client.get_spend_status().spent_today, 0);
+
+    // Exactly the per-call max is allowed.
+    assert!(matches!(
+        s.client
+            .preview_spend(&s.agent, &s.destination, &s.token, &300),
+        SpendOutcome::Approved(_)
+    ));
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &300),
+        SpendOutcome::Approved(_)
+    ));
+    assert_eq!(s.client.get_spend_status().spent_today, 300);
+}
+
+#[test]
 fn rejects_spend_to_destination_not_on_allowlist() {
     let s = setup();
     let stranger = Address::generate(&s.env);

@@ -97,6 +97,7 @@ These are how soroban-sdk maps the Rust types in this contract onto
 | `check_and_record_spend` | `agent: Address, destination: Address, token: Address, amount: i128` | `SpendOutcome` |
 | `preview_spend` | `agent: Address, destination: Address, token: Address, amount: i128` | `SpendOutcome` |
 | `get_policy` | none | `PolicySnapshot` |
+| `is_agent` | `address: Address` | `bool` |
 | `get_spend_status` | none | `SpendStatus` |
 | `version` | none | `String` (e.g. `"0.2.0"`) |
 | `supported_interface` | none | `u32` (`2` for v0.2.0) |

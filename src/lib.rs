@@ -294,6 +294,19 @@ impl BridleContract {
         }
     }
 
+    /// Whether `address` is currently a registered agent. A cheaper check
+    /// than [`Self::get_policy`] for clients that only need membership:
+    /// it reads the agent set and nothing else. Read-only: it writes no
+    /// storage, extends no TTL and emits no event. An agent removed with
+    /// [`Self::remove_agent`] reports `false` from the next ledger on.
+    ///
+    /// # Panics
+    /// - If the contract is not initialized ([`Error::NotInitialized`]).
+    pub fn is_agent(env: Env, address: Address) -> bool {
+        storage::require_initialized(&env);
+        storage::get_agents(&env).contains(&address)
+    }
+
     /// Current calendar day's cumulative spend and remaining budget.
     /// Computed on the fly against the ledger's current timestamp — if
     /// the stored counter belongs to a previous day, this reports a

@@ -830,6 +830,74 @@ fn preview_fails_before_initialize() {
 }
 
 // ---------------------------------------------------------------------
+// is_agent
+// ---------------------------------------------------------------------
+
+#[test]
+fn is_agent_true_for_registered_agents() {
+    let s = setup();
+    assert!(s.client.is_agent(&s.agent));
+
+    let second = Address::generate(&s.env);
+    s.client.add_agent(&second);
+    assert!(s.client.is_agent(&second));
+    assert!(s.client.is_agent(&s.agent));
+}
+
+#[test]
+fn is_agent_false_for_unregistered_addresses() {
+    let s = setup();
+    assert!(!s.client.is_agent(&Address::generate(&s.env)));
+    // Other roles are not agents.
+    assert!(!s.client.is_agent(&s.owner));
+    assert!(!s.client.is_agent(&s.destination));
+    assert!(!s.client.is_agent(&s.token));
+}
+
+#[test]
+fn is_agent_false_after_agent_removed() {
+    let s = setup();
+    let second = Address::generate(&s.env);
+    s.client.add_agent(&second);
+
+    s.client.remove_agent(&s.agent);
+    assert!(!s.client.is_agent(&s.agent));
+    assert!(s.client.is_agent(&second));
+
+    // Re-adding restores membership.
+    s.client.add_agent(&s.agent);
+    assert!(s.client.is_agent(&s.agent));
+}
+
+#[test]
+fn is_agent_needs_no_auth_and_changes_nothing() {
+    let s = setup();
+    // Let the instance TTL fall below the bump threshold, so a read that
+    // wrongly bumped it would be visible.
+    advance_ledgers(&s.env, INSTANCE_EXTEND_TO - INSTANCE_BUMP_THRESHOLD + 1);
+    let ttl_before = instance_ttl(&s);
+    let agents_before = s.client.get_policy().agents;
+
+    // No auths mocked: a read must not call require_auth.
+    s.env.set_auths(&[]);
+    assert!(s.client.is_agent(&s.agent));
+
+    assert!(s.env.auths().is_empty());
+    assert!(s.env.events().all().events().is_empty());
+    assert_eq!(instance_ttl(&s), ttl_before);
+    assert_eq!(s.client.get_policy().agents, agents_before);
+}
+
+#[test]
+fn is_agent_fails_before_initialize() {
+    let env = Env::default();
+    let contract_id = env.register(BridleContract, ());
+    let client = BridleContractClient::new(&env, &contract_id);
+    let result = client.try_is_agent(&Address::generate(&env));
+    assert_eq!(result, Err(Ok(contract_error(Error::NotInitialized))));
+}
+
+// ---------------------------------------------------------------------
 // Version info
 // ---------------------------------------------------------------------
 

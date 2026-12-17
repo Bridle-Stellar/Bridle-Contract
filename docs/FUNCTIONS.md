@@ -27,6 +27,7 @@ Two conventions used below:
 | `check_and_record_spend` | `agent` argument | `Policy`, `Agents`, `Allowlist`, `SpendState` | `SpendState` (approved only) | `spend_approved` or `spend_rejected` | 2 |
 | `preview_spend` | none | `Policy`, `Agents`, `Allowlist`, `SpendState` | — | — | 2 |
 | `get_policy` | none | `Owner`, `Policy`, `Agents`, `Allowlist` | — | — | 2 |
+| `is_agent` | none | `Owner` (existence only), `Agents` | — | — | 2 |
 | `get_spend_status` | none | `Policy`, `SpendState` | — | — | 2 |
 | `version` | none | — | — | — | — |
 | `supported_interface` | none | — | — | — | — |
@@ -114,6 +115,18 @@ so the two cannot disagree for the same ledger state.
 - **Errors:** `2 NotInitialized`.
 - **Returns:** `PolicySnapshot` (owner, agents, token, caps, kill switch,
   allowlist). It does not include a pending ownership transfer.
+
+### `is_agent(address)`
+
+- **Auth:** none.
+- **Storage:** reads `Owner` (existence only), `Agents`. Writes nothing and
+  does not extend the TTL.
+- **Events:** none.
+- **Errors:** `2 NotInitialized`.
+- **Returns:** `true` if `address` is in the registered agent set, `false`
+  otherwise, including for the owner, destinations and agents removed with
+  `remove_agent`. Cheaper than `get_policy` when a client only needs to
+  check membership.
 
 ### `get_spend_status()`
 

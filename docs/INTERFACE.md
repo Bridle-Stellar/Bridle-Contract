@@ -1,5 +1,15 @@
 # On-chain interface reference
 
+## Error Codes
+
+| Code | Name | Functions Raising It | Cause | Fix |
+|------|------|----------------------|-------|-----|
+| 1    | AlreadyInitialized | `initialize` | `initialize` was called on a contract that already has an owner. | Ensure the contract is not already initialized before calling `initialize`. |
+| 2    | NotInitialized | Various | A read or write happened before `initialize` ran. | Call `initialize` before any read or write operations. |
+| 3    | NonPositiveAmount | Various | A cap, max, or amount argument was zero or negative. | Ensure all amounts are positive before calling the function. |
+| 4    | DestinationAlreadyAllowed | `add_allowlist_entry` | `add_allowlist_entry` was called with a destination already present. | Check if the destination is already allowed before adding. |
+| 5    | ... | ... | ... | ... |
+| 12   | ... | ... | ... | ... |
 ## RejectReason Examples
 
 ### 1. Insufficient Funds

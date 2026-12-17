@@ -275,6 +275,39 @@ up to and including ledger `expires_at_ledger` (7 days of ledgers,
 120,960, after it was made). After that `accept_ownership` fails with
 `PendingOwnerExpired` and the owner has to propose again.
 
+## Ownership transfer lifecycle
+
+```mermaid
+stateDiagram-v2
+    state "No pending proposal" as NoProposal
+    state "Pending (accept up to expires_at_ledger)" as Pending
+    state "Transfer complete" as Transferred
+
+    [*] --> NoProposal: initialize
+    NoProposal --> Pending: transfer_ownership<br/>current owner
+    Pending --> Pending: transfer_ownership<br/>current owner replaces it, clock restarts
+    Pending --> NoProposal: cancel_ownership_transfer<br/>current owner
+    Pending --> NoProposal: expiry<br/>nobody; ledger sequence passes expires_at_ledger
+    Pending --> Transferred: accept_ownership<br/>pending owner, ledger <= expires_at_ledger
+```
+
+| Transition | Function | Caller that must sign | When it can happen |
+|---|---|---|---|
+| Propose | `transfer_ownership` | current owner | any time |
+| Replace | `transfer_ownership` | current owner | while a proposal is pending; overwrites it and restarts the expiry clock |
+| Cancel | `cancel_ownership_transfer` | current owner | while a proposal is pending, including after it has expired |
+| Expire | none | nobody | automatically once `ledger.sequence() > expires_at_ledger` |
+| Accept | `accept_ownership` | pending owner | `ledger.sequence() <= expires_at_ledger`, otherwise `PendingOwnerExpired` |
+
+The expiry is `OWNERSHIP_TRANSFER_EXPIRY_LEDGERS` in `src/storage.rs`:
+`7 * LEDGERS_PER_DAY` = 120,960 ledgers (about 7 days at a ~5 s ledger).
+`transfer_ownership` stores `expires_at_ledger = ledger.sequence() +
+120,960`. Expiry is not a stored state — the proposal entry stays until it
+is accepted, cancelled or replaced; nothing needs to be cleaned up, and a
+stale proposal can only be claimed if `accept_ownership` runs before the
+expiry ledger. The current owner keeps every owner-only privilege until
+`accept_ownership` succeeds.
+
 ### `SpendStatus` (from `get_spend_status`)
 
 ```text

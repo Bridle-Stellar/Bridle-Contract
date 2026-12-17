@@ -993,3 +993,37 @@ fn daily_counter_resets_exactly_at_utc_midnight() {
     assert_eq!(status.spent_today, 50);
     assert_eq!(status.remaining_today, 950);
 }
+
+#[test]
+fn multi_day_gap_resets_the_counter_once_and_stores_the_new_day() {
+    let s = setup();
+
+    s.client
+        .check_and_record_spend(&s.agent, &s.destination, &s.token, &300);
+
+    // Three idle days, landing mid-morning on day 13.
+    let later = 13 * DAY + 5 * 3600;
+    s.env.ledger().set_timestamp(later);
+
+    match s
+        .client
+        .check_and_record_spend(&s.agent, &s.destination, &s.token, &200)
+    {
+        SpendOutcome::Approved(r) => {
+            assert_eq!(r.spent_today, 200);
+            assert_eq!(r.remaining_today, 800);
+        }
+        other => panic!("expected approval, got {other:?}"),
+    }
+
+    let stored = s.env.as_contract(&s.client.address, || {
+        crate::storage::get_spend_state(&s.env)
+    });
+    assert_eq!(stored.period_start, 13 * DAY);
+    assert_eq!(stored.spent_today, 200);
+
+    let status = s.client.get_spend_status();
+    assert_eq!(status.period_start, 13 * DAY);
+    assert_eq!(status.spent_today, 200);
+    assert_eq!(status.remaining_today, 800);
+}

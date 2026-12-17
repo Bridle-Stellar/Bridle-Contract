@@ -1,5 +1,7 @@
 # Bridle Contract
 
+## Glossary
+See the [GLOSSARY.md](docs/GLOSSARY.md) for definitions of key terms.
 ## Your First 10 Minutes with Soroban
 
 If you're new to Soroban and want to see how to approve and block spends, follow this tutorial to get started quickly.

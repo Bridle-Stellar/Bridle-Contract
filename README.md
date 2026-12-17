@@ -412,6 +412,9 @@ stellar contract invoke --id $CONTRACT_ID --source new_owner --network testnet -
 
 ## Project layout
 
+The [documentation index](docs/README.md) lists every document in `docs/`
+with a one-line description and its audience.
+
 ```
 Cargo.toml
 src/
@@ -424,6 +427,7 @@ src/
   test_props.rs  seeded randomized invariant tests
   cost_report.rs worst-case resource report (ignored by default)
 docs/
+  README.md       index of every document below and who it is for
   INTERFACE.md    exact ScVal encoding of returns, events, errors
   THREAT_MODEL.md actors, trust boundaries, STRIDE, enforced vs recorded
   AUDIT_READINESS.md scope, invariants, limitations, Audit Bank checklist

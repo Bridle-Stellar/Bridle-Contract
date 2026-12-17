@@ -2,7 +2,8 @@
 
 **No audit of this contract has been done.** This page collects what an
 auditor (or the SCF Audit Bank readiness review) would need, and is honest
-about what is still missing.
+about what is still missing. The consolidated list of what blocks a mainnet
+deployment is in [MAINNET_CHECKLIST.md](MAINNET_CHECKLIST.md).
 
 ## Scope
 
@@ -74,8 +75,11 @@ From [THREAT_MODEL.md](THREAT_MODEL.md):
   a second transaction submitted by the relayer, so a compromised relayer,
   a facilitator, or a stolen agent key can move funds without asking it.
 - A stolen owner key controls everything; there is no recovery inside the
-  contract.
-- Calendar-day caps allow up to 2× `daily_cap` around midnight UTC.
+  contract. Where each key should live and how to rotate it is in
+  [KEY_MANAGEMENT.md](KEY_MANAGEMENT.md).
+- Calendar-day caps allow up to 2× `daily_cap` around midnight UTC. The
+  timeline and the mitigation advice are in
+  [DAY_ROLLOVER.md](DAY_ROLLOVER.md).
 - No upgrade function: fixes need a new deployment and a new contract ID.
 - `category` on allowlist entries is stored but not enforced.
 - The wasm hash is reproducible only on the same OS, rustc and

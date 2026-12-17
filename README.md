@@ -1,5 +1,7 @@
 # Bridle Contract
 
+## Glossary
+See the [GLOSSARY.md](docs/GLOSSARY.md) for definitions of key terms.
 ## Your First 10 Minutes with Soroban
 
 If you're new to Soroban and want to see how to approve and block spends, follow this tutorial to get started quickly.
@@ -41,6 +43,25 @@ service, and no token custody here — see [Non-goals](#non-goals) below.
 
 ## Why Bridle
 
+## Spend-Check Flow
+
+```mermaid
+sequenceDiagram
+    participant A as Agent
+    participant R as Relayer
+    participant C as Contract
+    participant T as Token
+
+    A->>R: Request to spend tokens
+    R->>C: Check spend authorization
+    alt Approved
+        C-->>R: Approval
+        R->>T: Transfer tokens
+    else Rejected
+        C-->>R: Rejection
+        R-->>A: Notify rejection
+    end
+```
 ### Your First 10 Minutes with Soroban
 
 1. **Install stellar-cli**: Follow the instructions [here](https://developers.stellar.org/docs/tools/cli) to install the Stellar CLI.

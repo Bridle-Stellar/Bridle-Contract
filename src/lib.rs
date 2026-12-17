@@ -294,6 +294,19 @@ impl BridleContract {
         }
     }
 
+    /// Whether `address` is currently a registered agent. A cheaper check
+    /// than [`Self::get_policy`] for clients that only need membership:
+    /// it reads the agent set and nothing else. Read-only: it writes no
+    /// storage, extends no TTL and emits no event. An agent removed with
+    /// [`Self::remove_agent`] reports `false` from the next ledger on.
+    ///
+    /// # Panics
+    /// - If the contract is not initialized ([`Error::NotInitialized`]).
+    pub fn is_agent(env: Env, address: Address) -> bool {
+        storage::require_initialized(&env);
+        storage::get_agents(&env).contains(&address)
+    }
+
     /// Current calendar day's cumulative spend and remaining budget.
     /// Computed on the fly against the ledger's current timestamp — if
     /// the stored counter belongs to a previous day, this reports a
@@ -414,18 +427,37 @@ impl BridleContract {
         storage::bump(&env);
 
         let mut allowlist = storage::get_allowlist(&env);
-        if allowlist.iter().any(|e| e.destination == destination) {
-            panic_with_error!(&env, Error::DestinationAlreadyAllowed);
-        }
-        if allowlist.len() >= storage::MAX_ALLOWLIST_ENTRIES {
-            panic_with_error!(&env, Error::AllowlistFull);
-        }
-        allowlist.push_back(AllowlistEntry {
-            destination: destination.clone(),
-            category: category.clone(),
-        });
+        push_allowlist_entry(&env, &mut allowlist, &destination, &category);
         storage::set_allowlist(&env, &allowlist);
         events::allowlist_entry_added(&env, &destination, &category);
+    }
+
+    /// Approve several destinations in one transaction. Each entry is
+    /// checked exactly as [`Self::add_allowlist_entry`] would check it,
+    /// including against earlier entries in the same batch. The batch is
+    /// all-or-nothing: any failing entry reverts the whole call, so the
+    /// allowlist is unchanged and no events are emitted. On success one
+    /// `allowlist_entry_added` event is emitted per entry, in order.
+    ///
+    /// # Panics
+    /// - If not called with the owner's authorization.
+    /// - If any destination is already allowed, or appears twice in
+    ///   `entries` ([`Error::DestinationAlreadyAllowed`]).
+    /// - If the batch would take the allowlist past
+    ///   [`storage::MAX_ALLOWLIST_ENTRIES`] ([`Error::AllowlistFull`]).
+    pub fn add_allowlist_entries(env: Env, entries: Vec<AllowlistEntry>) {
+        let owner = storage::get_owner(&env);
+        owner.require_auth();
+        storage::bump(&env);
+
+        let mut allowlist = storage::get_allowlist(&env);
+        for entry in entries.iter() {
+            push_allowlist_entry(&env, &mut allowlist, &entry.destination, &entry.category);
+        }
+        storage::set_allowlist(&env, &allowlist);
+        for entry in entries.iter() {
+            events::allowlist_entry_added(&env, &entry.destination, &entry.category);
+        }
     }
 
     /// Remove a destination from the allowlist. Spends already recorded
@@ -693,3 +725,23 @@ mod cost_report;
 
 #[cfg(test)]
 mod test_props;
+
+/// Shared duplicate and size checks for the single and batch allowlist
+/// adds. The duplicate check runs before the size check.
+fn push_allowlist_entry(
+    env: &Env,
+    allowlist: &mut Vec<AllowlistEntry>,
+    destination: &Address,
+    category: &Symbol,
+) {
+    if allowlist.iter().any(|e| e.destination == *destination) {
+        panic_with_error!(env, Error::DestinationAlreadyAllowed);
+    }
+    if allowlist.len() >= storage::MAX_ALLOWLIST_ENTRIES {
+        panic_with_error!(env, Error::AllowlistFull);
+    }
+    allowlist.push_back(AllowlistEntry {
+        destination: destination.clone(),
+        category: category.clone(),
+    });
+}

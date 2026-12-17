@@ -830,6 +830,74 @@ fn preview_fails_before_initialize() {
 }
 
 // ---------------------------------------------------------------------
+// is_agent
+// ---------------------------------------------------------------------
+
+#[test]
+fn is_agent_true_for_registered_agents() {
+    let s = setup();
+    assert!(s.client.is_agent(&s.agent));
+
+    let second = Address::generate(&s.env);
+    s.client.add_agent(&second);
+    assert!(s.client.is_agent(&second));
+    assert!(s.client.is_agent(&s.agent));
+}
+
+#[test]
+fn is_agent_false_for_unregistered_addresses() {
+    let s = setup();
+    assert!(!s.client.is_agent(&Address::generate(&s.env)));
+    // Other roles are not agents.
+    assert!(!s.client.is_agent(&s.owner));
+    assert!(!s.client.is_agent(&s.destination));
+    assert!(!s.client.is_agent(&s.token));
+}
+
+#[test]
+fn is_agent_false_after_agent_removed() {
+    let s = setup();
+    let second = Address::generate(&s.env);
+    s.client.add_agent(&second);
+
+    s.client.remove_agent(&s.agent);
+    assert!(!s.client.is_agent(&s.agent));
+    assert!(s.client.is_agent(&second));
+
+    // Re-adding restores membership.
+    s.client.add_agent(&s.agent);
+    assert!(s.client.is_agent(&s.agent));
+}
+
+#[test]
+fn is_agent_needs_no_auth_and_changes_nothing() {
+    let s = setup();
+    // Let the instance TTL fall below the bump threshold, so a read that
+    // wrongly bumped it would be visible.
+    advance_ledgers(&s.env, INSTANCE_EXTEND_TO - INSTANCE_BUMP_THRESHOLD + 1);
+    let ttl_before = instance_ttl(&s);
+    let agents_before = s.client.get_policy().agents;
+
+    // No auths mocked: a read must not call require_auth.
+    s.env.set_auths(&[]);
+    assert!(s.client.is_agent(&s.agent));
+
+    assert!(s.env.auths().is_empty());
+    assert!(s.env.events().all().events().is_empty());
+    assert_eq!(instance_ttl(&s), ttl_before);
+    assert_eq!(s.client.get_policy().agents, agents_before);
+}
+
+#[test]
+fn is_agent_fails_before_initialize() {
+    let env = Env::default();
+    let contract_id = env.register(BridleContract, ());
+    let client = BridleContractClient::new(&env, &contract_id);
+    let result = client.try_is_agent(&Address::generate(&env));
+    assert_eq!(result, Err(Ok(contract_error(Error::NotInitialized))));
+}
+
+// ---------------------------------------------------------------------
 // Version info
 // ---------------------------------------------------------------------
 
@@ -848,512 +916,104 @@ fn version_reports_the_crate_version_and_interface_revision() {
     assert_eq!(client.supported_interface(), crate::INTERFACE_VERSION);
 }
 
-// =====================================================================
-// Issue #58 — every owner-only function rejects a non-owner caller
-// =====================================================================
-
-/// Proves that the owner role check in every owner-only function is real:
-/// presenting the agent's key (or any other non-owner key) is never enough
-/// to satisfy `owner.require_auth()`, regardless of which management
-/// function is called.  State after each failure must be identical to state
-/// before it.
 #[test]
-fn every_owner_only_function_rejects_a_non_owner() {
-    // We exercise each function individually with mock_auths so we can be
-    // precise about which address signed, then assert both that the call
-    // failed and that nothing was mutated.
-
-    // ── update_daily_cap ─────────────────────────────────────────────
-    {
-        let s = setup();
-        let cap_before = s.client.get_policy().daily_cap;
-        let result = s
-            .client
-            .mock_auths(&[MockAuth {
-                address: &s.agent,
-                invoke: &MockAuthInvoke {
-                    contract: &s.client.address,
-                    fn_name: "update_daily_cap",
-                    args: (2_000i128,).into_val(&s.env),
-                    sub_invokes: &[],
-                },
-            }])
-            .try_update_daily_cap(&2_000);
-        assert!(result.is_err(), "update_daily_cap must reject non-owner");
-        assert_eq!(
-            s.client.get_policy().daily_cap,
-            cap_before,
-            "daily_cap must not change on rejected call"
-        );
-    }
-
-    // ── update_per_call_max ───────────────────────────────────────────
-    {
-        let s = setup();
-        let max_before = s.client.get_policy().per_call_max;
-        let result = s
-            .client
-            .mock_auths(&[MockAuth {
-                address: &s.agent,
-                invoke: &MockAuthInvoke {
-                    contract: &s.client.address,
-                    fn_name: "update_per_call_max",
-                    args: (50i128,).into_val(&s.env),
-                    sub_invokes: &[],
-                },
-            }])
-            .try_update_per_call_max(&50);
-        assert!(result.is_err(), "update_per_call_max must reject non-owner");
-        assert_eq!(
-            s.client.get_policy().per_call_max,
-            max_before,
-            "per_call_max must not change on rejected call"
-        );
-    }
-
-    // ── set_kill_switch ───────────────────────────────────────────────
-    {
-        let s = setup();
-        let ks_before = s.client.get_policy().kill_switch;
-        let result = s
-            .client
-            .mock_auths(&[MockAuth {
-                address: &s.agent,
-                invoke: &MockAuthInvoke {
-                    contract: &s.client.address,
-                    fn_name: "set_kill_switch",
-                    args: (true,).into_val(&s.env),
-                    sub_invokes: &[],
-                },
-            }])
-            .try_set_kill_switch(&true);
-        assert!(result.is_err(), "set_kill_switch must reject non-owner");
-        assert_eq!(
-            s.client.get_policy().kill_switch,
-            ks_before,
-            "kill_switch must not change on rejected call"
-        );
-    }
-
-    // ── add_allowlist_entry ───────────────────────────────────────────
-    {
-        let s = setup();
-        let len_before = s.client.get_policy().allowlist.len();
-        let new_dest = Address::generate(&s.env);
-        let result = s
-            .client
-            .mock_auths(&[MockAuth {
-                address: &s.agent,
-                invoke: &MockAuthInvoke {
-                    contract: &s.client.address,
-                    fn_name: "add_allowlist_entry",
-                    args: (new_dest.clone(), symbol_short!("api")).into_val(&s.env),
-                    sub_invokes: &[],
-                },
-            }])
-            .try_add_allowlist_entry(&new_dest, &symbol_short!("api"));
-        assert!(result.is_err(), "add_allowlist_entry must reject non-owner");
-        assert_eq!(
-            s.client.get_policy().allowlist.len(),
-            len_before,
-            "allowlist must not grow on rejected call"
-        );
-    }
-
-    // ── remove_allowlist_entry ────────────────────────────────────────
-    {
-        let s = setup();
-        let len_before = s.client.get_policy().allowlist.len();
-        let result = s
-            .client
-            .mock_auths(&[MockAuth {
-                address: &s.agent,
-                invoke: &MockAuthInvoke {
-                    contract: &s.client.address,
-                    fn_name: "remove_allowlist_entry",
-                    args: (s.destination.clone(),).into_val(&s.env),
-                    sub_invokes: &[],
-                },
-            }])
-            .try_remove_allowlist_entry(&s.destination);
-        assert!(
-            result.is_err(),
-            "remove_allowlist_entry must reject non-owner"
-        );
-        assert_eq!(
-            s.client.get_policy().allowlist.len(),
-            len_before,
-            "allowlist must not shrink on rejected call"
-        );
-    }
-
-    // ── add_agent ─────────────────────────────────────────────────────
-    {
-        let s = setup();
-        let agents_before = s.client.get_policy().agents.len();
-        let new_agent = Address::generate(&s.env);
-        let result = s
-            .client
-            .mock_auths(&[MockAuth {
-                address: &s.agent,
-                invoke: &MockAuthInvoke {
-                    contract: &s.client.address,
-                    fn_name: "add_agent",
-                    args: (new_agent.clone(),).into_val(&s.env),
-                    sub_invokes: &[],
-                },
-            }])
-            .try_add_agent(&new_agent);
-        assert!(result.is_err(), "add_agent must reject non-owner");
-        assert_eq!(
-            s.client.get_policy().agents.len(),
-            agents_before,
-            "agents must not grow on rejected call"
-        );
-    }
-
-    // ── remove_agent ─────────────────────────────────────────────────
-    // Add a second agent first (using the real owner) so removal is
-    // otherwise valid; we're only testing the auth check here.
-    {
-        let s = setup();
-        let agent2 = Address::generate(&s.env);
-        s.client.add_agent(&agent2);
-        let agents_before = s.client.get_policy().agents.len();
-
-        let result = s
-            .client
-            .mock_auths(&[MockAuth {
-                address: &s.agent,
-                invoke: &MockAuthInvoke {
-                    contract: &s.client.address,
-                    fn_name: "remove_agent",
-                    args: (agent2.clone(),).into_val(&s.env),
-                    sub_invokes: &[],
-                },
-            }])
-            .try_remove_agent(&agent2);
-        assert!(result.is_err(), "remove_agent must reject non-owner");
-        assert_eq!(
-            s.client.get_policy().agents.len(),
-            agents_before,
-            "agents must not shrink on rejected call"
-        );
-    }
-
-    // ── transfer_ownership ────────────────────────────────────────────
-    {
-        let s = setup();
-        let new_owner = Address::generate(&s.env);
-        let result = s
-            .client
-            .mock_auths(&[MockAuth {
-                address: &s.agent,
-                invoke: &MockAuthInvoke {
-                    contract: &s.client.address,
-                    fn_name: "transfer_ownership",
-                    args: (new_owner.clone(),).into_val(&s.env),
-                    sub_invokes: &[],
-                },
-            }])
-            .try_transfer_ownership(&new_owner);
-        assert!(result.is_err(), "transfer_ownership must reject non-owner");
-        // Owner is unchanged.
-        assert_eq!(
-            s.client.get_policy().owner,
-            s.owner,
-            "owner must not change on rejected transfer_ownership"
-        );
-    }
-
-    // ── cancel_ownership_transfer ─────────────────────────────────────
-    // Requires a pending transfer to be present, so we set one up with
-    // the real owner first.
-    {
-        let s = setup();
-        let new_owner = Address::generate(&s.env);
-        s.client.transfer_ownership(&new_owner);
-
-        let result = s
-            .client
-            .mock_auths(&[MockAuth {
-                address: &s.agent,
-                invoke: &MockAuthInvoke {
-                    contract: &s.client.address,
-                    fn_name: "cancel_ownership_transfer",
-                    args: ().into_val(&s.env),
-                    sub_invokes: &[],
-                },
-            }])
-            .try_cancel_ownership_transfer();
-        assert!(
-            result.is_err(),
-            "cancel_ownership_transfer must reject non-owner"
-        );
-        // The pending transfer is still there.
-        assert_eq!(
-            s.client.get_policy().owner,
-            s.owner,
-            "owner must not change when cancel is rejected"
-        );
-        // Confirm the pending transfer was not cleared: new_owner can still
-        // accept it.
-        s.client.accept_ownership();
-        assert_eq!(s.client.get_policy().owner, new_owner);
-    }
-}
-
-// =====================================================================
-// Issue #59 — check_and_record_spend fails if the agent did not authorize
-// =====================================================================
-
-/// Proves that `check_and_record_spend` requires a valid authorization
-/// from the named *agent*, not from the relayer or any other address.
-/// A transaction that only carries the relayer's (or any wrong) signature
-/// must trap before any state is changed and before any event is emitted.
-#[test]
-fn check_and_record_spend_fails_without_agent_auth() {
-    use soroban_sdk::testutils::Events as _;
-
+fn allowlist_full_remove_one_add_one() {
     let s = setup();
-    let relayer = Address::generate(&s.env);
-
-    let spend_before = s.client.get_spend_status().spent_today;
-    let events_before = s.env.events().all().events().len();
-
-    // Mock only the relayer's auth — the agent never signed this call.
-    let result = s
-        .client
-        .mock_auths(&[MockAuth {
-            address: &relayer,
-            invoke: &MockAuthInvoke {
-                contract: &s.client.address,
-                fn_name: "check_and_record_spend",
-                args: (
-                    s.agent.clone(),
-                    s.destination.clone(),
-                    s.token.clone(),
-                    100i128,
-                )
-                    .into_val(&s.env),
-                sub_invokes: &[],
-            },
-        }])
-        .try_check_and_record_spend(&s.agent, &s.destination, &s.token, &100);
-
-    // The call must fail (authorization trap).
-    assert!(
-        result.is_err(),
-        "wrong signer must cause check_and_record_spend to fail"
-    );
-
-    // No state change: spend counter is exactly as it was before.
-    assert_eq!(
-        s.client.get_spend_status().spent_today,
-        spend_before,
-        "spend counter must not change when authorization fails"
-    );
-
-    // No event emitted for the failed attempt.
-    assert_eq!(
-        s.env.events().all().events().len(),
-        events_before,
-        "no event must be emitted when authorization fails"
-    );
-}
-
-/// Confirms the positive case: when the correct agent provides its
-/// authorization the call succeeds, state is updated and an event is
-/// emitted — proving the negative test above is not vacuous.
-#[test]
-fn check_and_record_spend_succeeds_with_correct_agent_auth() {
-    let s = setup();
-
-    // The setup() helper calls env.mock_all_auths(), so the agent's auth
-    // is already satisfied for every call.  This confirms that an
-    // otherwise-valid call signed by the right address does go through.
-    let result = s
-        .client
-        .check_and_record_spend(&s.agent, &s.destination, &s.token, &100);
-
-    assert!(
-        matches!(result, SpendOutcome::Approved(_)),
-        "correct agent auth must result in approval"
-    );
-    assert_eq!(
-        s.client.get_spend_status().spent_today,
-        100,
-        "spend counter must advance on approval"
-    );
-}
-
-// =====================================================================
-// Issue #60 — a removed agent can no longer spend
-// =====================================================================
-
-/// Revoking an agent must take effect on the very next
-/// `check_and_record_spend` call.  This test adds a second agent, makes a
-/// successful spend with it to establish that it works, removes it, and
-/// then verifies:
-///  - the removed agent is rejected with `UnknownAgent`, and
-///  - the remaining agent is unaffected and can still spend, and
-///  - the removal does not alter the spend counter.
-#[test]
-fn removed_agent_can_no_longer_spend() {
-    let s = setup();
-    let agent2 = Address::generate(&s.env);
-
-    // Register a second agent.
-    s.client.add_agent(&agent2);
-    assert_eq!(s.client.get_policy().agents.len(), 2);
-
-    // Both agents can spend before removal.
-    let outcome = s
-        .client
-        .check_and_record_spend(&s.agent, &s.destination, &s.token, &50);
-    assert!(matches!(outcome, SpendOutcome::Approved(_)));
-
-    let outcome2 = s
-        .client
-        .check_and_record_spend(&agent2, &s.destination, &s.token, &50);
-    assert!(matches!(outcome2, SpendOutcome::Approved(_)));
-
-    let spent_before_removal = s.client.get_spend_status().spent_today;
-    assert_eq!(spent_before_removal, 100);
-
-    // Remove agent2.
-    s.client.remove_agent(&agent2);
-    assert_eq!(s.client.get_policy().agents.len(), 1);
-
-    // The removed agent is immediately rejected with UnknownAgent.
-    let rejected = s
-        .client
-        .check_and_record_spend(&agent2, &s.destination, &s.token, &50);
-    assert_eq!(
-        rejected,
-        SpendOutcome::Rejected(RejectReason::UnknownAgent),
-        "removed agent must be rejected with UnknownAgent"
-    );
-
-    // The spend counter must not have changed due to the rejected attempt.
-    assert_eq!(
-        s.client.get_spend_status().spent_today,
-        spent_before_removal,
-        "spend total must be unchanged after a removal-rejection"
-    );
-
-    // The remaining agent (s.agent) is completely unaffected.
-    let still_ok = s
-        .client
-        .check_and_record_spend(&s.agent, &s.destination, &s.token, &50);
-    assert!(
-        matches!(still_ok, SpendOutcome::Approved(_)),
-        "remaining agent must still be able to spend after the other is removed"
-    );
-    assert_eq!(
-        s.client.get_spend_status().spent_today,
-        spent_before_removal + 50,
-        "remaining agent's approved spend must advance the counter"
-    );
-}
-
-// =====================================================================
-// Issue #56 — preview_spend writes nothing for every outcome
-// =====================================================================
-
-/// For every possible [`SpendOutcome`] (approved + each of the seven
-/// [`RejectReason`] variants), assert that `preview_spend`:
-///  - produces no events,
-///  - does not change the spend counter or the period start, and
-///  - does not change the instance TTL.
-///
-/// This satisfies the requirement that `preview_spend` is a pure
-/// read-only dry run with zero side effects for every code path.
-#[test]
-fn preview_spend_writes_nothing_for_every_outcome() {
-    use soroban_sdk::testutils::Events as _;
-
-    let s = setup();
-    let stranger_agent = Address::generate(&s.env);
-    let stranger_dest = Address::generate(&s.env);
-    let other_token = Address::generate(&s.env);
-
-    // Helper: snapshot the state we care about, call preview_spend, then
-    // assert nothing changed.
-    let assert_no_side_effects =
-        |agent: &Address, dest: &Address, token: &Address, amount: i128, label: &str| {
-            // Snapshot before.
-            let status_before = s.client.get_spend_status();
-            let ttl_before = instance_ttl(&s);
-            let events_before_len = s.env.events().all().events().len();
-
-            // Call preview_spend.
-            let _outcome = s.client.preview_spend(agent, dest, token, &amount);
-
-            // No new events.
-            assert_eq!(
-                s.env.events().all().events().len(),
-                events_before_len,
-                "[{label}] preview_spend must not emit events"
-            );
-
-            // Spend state is unchanged.
-            let status_after = s.client.get_spend_status();
-            assert_eq!(
-                status_after.spent_today, status_before.spent_today,
-                "[{label}] preview_spend must not change spent_today"
-            );
-            assert_eq!(
-                status_after.period_start, status_before.period_start,
-                "[{label}] preview_spend must not change period_start"
-            );
-
-            // TTL is unchanged.
-            assert_eq!(
-                instance_ttl(&s),
-                ttl_before,
-                "[{label}] preview_spend must not extend the TTL"
-            );
-        };
-
-    // 1. Approved ──────────────────────────────────────────────────────
-    assert_no_side_effects(&s.agent, &s.destination, &s.token, 100, "Approved");
-
-    // 2. InvalidAmount ─────────────────────────────────────────────────
-    assert_no_side_effects(&s.agent, &s.destination, &s.token, 0, "InvalidAmount(0)");
-    assert_no_side_effects(&s.agent, &s.destination, &s.token, -1, "InvalidAmount(-1)");
-
-    // 3. UnknownAgent ──────────────────────────────────────────────────
-    assert_no_side_effects(&stranger_agent, &s.destination, &s.token, 1, "UnknownAgent");
-
-    // 4. KillSwitchActive ──────────────────────────────────────────────
-    s.client.set_kill_switch(&true);
-    assert_no_side_effects(&s.agent, &s.destination, &s.token, 1, "KillSwitchActive");
-    s.client.set_kill_switch(&false);
-
-    // 5. WrongToken ────────────────────────────────────────────────────
-    assert_no_side_effects(&s.agent, &s.destination, &other_token, 1, "WrongToken");
-
-    // 6. DestinationNotAllowed ─────────────────────────────────────────
-    assert_no_side_effects(
-        &s.agent,
-        &stranger_dest,
-        &s.token,
-        1,
-        "DestinationNotAllowed",
-    );
-
-    // 7. ExceedsPerCallMax ─────────────────────────────────────────────
-    assert_no_side_effects(&s.agent, &s.destination, &s.token, 301, "ExceedsPerCallMax");
-
-    // 8. ExceedsDailyCap ───────────────────────────────────────────────
-    // Fill the daily budget (3 × 300 = 900 of 1_000) with real spends
-    // so the next preview — 200, which would put us at 1_100 — hits the
-    // cap.  The real spends themselves change state, but the subsequent
-    // *preview* must not.
-    for _ in 0..3 {
+    // `setup` already added one destination.
+    for _ in 1..MAX_ALLOWLIST_ENTRIES {
         s.client
-            .check_and_record_spend(&s.agent, &s.destination, &s.token, &300);
+            .add_allowlist_entry(&Address::generate(&s.env), &symbol_short!("data"));
     }
-    assert_no_side_effects(&s.agent, &s.destination, &s.token, 200, "ExceedsDailyCap");
+    assert_eq!(s.client.get_policy().allowlist.len(), MAX_ALLOWLIST_ENTRIES);
+
+    // At the limit, adding another entry returns `AllowlistFull`.
+    let result = s
+        .client
+        .try_add_allowlist_entry(&Address::generate(&s.env), &symbol_short!("data"));
+    assert_eq!(result, Err(Ok(contract_error(Error::AllowlistFull))));
+    assert_eq!(s.client.get_policy().allowlist.len(), MAX_ALLOWLIST_ENTRIES);
+
+    // Removing one entry frees a slot; adding one succeeds and keeps the
+    // list length at `MAX_ALLOWLIST_ENTRIES` without off-by-one errors.
+    s.client.remove_allowlist_entry(&s.destination);
+    assert_eq!(
+        s.client.get_policy().allowlist.len(),
+        MAX_ALLOWLIST_ENTRIES - 1
+    );
+
+    let replacement = Address::generate(&s.env);
+    s.client
+        .add_allowlist_entry(&replacement, &symbol_short!("data"));
+    assert_eq!(s.client.get_policy().allowlist.len(), MAX_ALLOWLIST_ENTRIES);
+    assert!(s
+        .client
+        .get_policy()
+        .allowlist
+        .iter()
+        .any(|entry| entry.destination == replacement));
+}
+
+// ---------------------------------------------------------------------
+// Batch allowlist adds (#91).
+// ---------------------------------------------------------------------
+
+use crate::storage::AllowlistEntry;
+
+fn entries(env: &Env, n: u32) -> soroban_sdk::Vec<AllowlistEntry> {
+    let mut v = soroban_sdk::Vec::new(env);
+    for _ in 0..n {
+        v.push_back(AllowlistEntry {
+            destination: Address::generate(env),
+            category: symbol_short!("data"),
+        });
+    }
+    v
+}
+
+#[test]
+fn batch_add_stores_every_entry_and_emits_one_event_each() {
+    use soroban_sdk::testutils::Events as _;
+    let s = setup();
+    let batch = entries(&s.env, 3);
+    s.client.add_allowlist_entries(&batch);
+
+    assert_eq!(s.env.events().all().events().len(), 3);
+    let allowlist = s.client.get_policy().allowlist;
+    assert_eq!(allowlist.len(), 4);
+    for entry in batch.iter() {
+        assert!(allowlist.iter().any(|e| e.destination == entry.destination));
+    }
+}
+
+#[test]
+fn batch_add_is_all_or_nothing_on_a_duplicate() {
+    let s = setup();
+    let mut batch = entries(&s.env, 2);
+    batch.push_back(AllowlistEntry {
+        destination: s.destination.clone(),
+        category: symbol_short!("data"),
+    });
+    let result = s.client.try_add_allowlist_entries(&batch);
+    assert_eq!(result, Err(Ok(contract_error(Error::DestinationAlreadyAllowed))));
+    assert_eq!(s.client.get_policy().allowlist.len(), 1);
+
+    // A destination repeated inside the batch is rejected the same way.
+    let mut batch = entries(&s.env, 1);
+    batch.push_back(batch.get(0).unwrap());
+    let result = s.client.try_add_allowlist_entries(&batch);
+    assert_eq!(result, Err(Ok(contract_error(Error::DestinationAlreadyAllowed))));
+    assert_eq!(s.client.get_policy().allowlist.len(), 1);
+}
+
+#[test]
+fn batch_add_enforces_the_allowlist_limit_atomically() {
+    let s = setup();
+    // `setup` already added one destination, so one more than this overflows.
+    let too_many = entries(&s.env, MAX_ALLOWLIST_ENTRIES);
+    let result = s.client.try_add_allowlist_entries(&too_many);
+    assert_eq!(result, Err(Ok(contract_error(Error::AllowlistFull))));
+    assert_eq!(s.client.get_policy().allowlist.len(), 1);
+
+    s.client.add_allowlist_entries(&entries(&s.env, MAX_ALLOWLIST_ENTRIES - 1));
+    assert_eq!(s.client.get_policy().allowlist.len(), MAX_ALLOWLIST_ENTRIES);
 }

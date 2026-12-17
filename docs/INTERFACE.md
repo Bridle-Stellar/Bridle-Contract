@@ -1,5 +1,15 @@
 # On-chain interface reference
 
+## Error Codes
+
+| Code | Name | Functions Raising It | Cause | Fix |
+|------|------|----------------------|-------|-----|
+| 1    | AlreadyInitialized | `initialize` | `initialize` was called on a contract that already has an owner. | Ensure the contract is not already initialized before calling `initialize`. |
+| 2    | NotInitialized | Various | A read or write happened before `initialize` ran. | Call `initialize` before any read or write operations. |
+| 3    | NonPositiveAmount | Various | A cap, max, or amount argument was zero or negative. | Ensure all amounts are positive before calling the function. |
+| 4    | DestinationAlreadyAllowed | `add_allowlist_entry` | `add_allowlist_entry` was called with a destination already present. | Check if the destination is already allowed before adding. |
+| 5    | ... | ... | ... | ... |
+| 12   | ... | ... | ... | ... |
 ## RejectReason Examples
 
 ### 1. Insufficient Funds
@@ -87,12 +97,14 @@ These are how soroban-sdk maps the Rust types in this contract onto
 | `check_and_record_spend` | `agent: Address, destination: Address, token: Address, amount: i128` | `SpendOutcome` |
 | `preview_spend` | `agent: Address, destination: Address, token: Address, amount: i128` | `SpendOutcome` |
 | `get_policy` | none | `PolicySnapshot` |
+| `is_agent` | `address: Address` | `bool` |
 | `get_spend_status` | none | `SpendStatus` |
 | `version` | none | `String` (e.g. `"0.2.0"`) |
 | `supported_interface` | none | `u32` (`2` for v0.2.0) |
 | `update_daily_cap` | `new_cap: i128` | `()` |
 | `update_per_call_max` | `new_max: i128` | `()` |
 | `add_allowlist_entry` | `destination: Address, category: Symbol` | `()` |
+| `add_allowlist_entries` | `entries: Vec<AllowlistEntry>` | `()` |
 | `remove_allowlist_entry` | `destination: Address` | `()` |
 | `add_agent` | `agent: Address` | `()` |
 | `remove_agent` | `agent: Address` | `()` |
@@ -265,6 +277,39 @@ up to and including ledger `expires_at_ledger` (7 days of ledgers,
 120,960, after it was made). After that `accept_ownership` fails with
 `PendingOwnerExpired` and the owner has to propose again.
 
+## Ownership transfer lifecycle
+
+```mermaid
+stateDiagram-v2
+    state "No pending proposal" as NoProposal
+    state "Pending (accept up to expires_at_ledger)" as Pending
+    state "Transfer complete" as Transferred
+
+    [*] --> NoProposal: initialize
+    NoProposal --> Pending: transfer_ownership<br/>current owner
+    Pending --> Pending: transfer_ownership<br/>current owner replaces it, clock restarts
+    Pending --> NoProposal: cancel_ownership_transfer<br/>current owner
+    Pending --> NoProposal: expiry<br/>nobody; ledger sequence passes expires_at_ledger
+    Pending --> Transferred: accept_ownership<br/>pending owner, ledger <= expires_at_ledger
+```
+
+| Transition | Function | Caller that must sign | When it can happen |
+|---|---|---|---|
+| Propose | `transfer_ownership` | current owner | any time |
+| Replace | `transfer_ownership` | current owner | while a proposal is pending; overwrites it and restarts the expiry clock |
+| Cancel | `cancel_ownership_transfer` | current owner | while a proposal is pending, including after it has expired |
+| Expire | none | nobody | automatically once `ledger.sequence() > expires_at_ledger` |
+| Accept | `accept_ownership` | pending owner | `ledger.sequence() <= expires_at_ledger`, otherwise `PendingOwnerExpired` |
+
+The expiry is `OWNERSHIP_TRANSFER_EXPIRY_LEDGERS` in `src/storage.rs`:
+`7 * LEDGERS_PER_DAY` = 120,960 ledgers (about 7 days at a ~5 s ledger).
+`transfer_ownership` stores `expires_at_ledger = ledger.sequence() +
+120,960`. Expiry is not a stored state — the proposal entry stays until it
+is accepted, cancelled or replaced; nothing needs to be cleaned up, and a
+stale proposal can only be claimed if `accept_ownership` runs before the
+expiry ledger. The current owner keeps every owner-only privilege until
+`accept_ownership` succeeds.
+
 ### `SpendStatus` (from `get_spend_status`)
 
 ```text
@@ -306,13 +351,13 @@ surface as `Error(Contract, #N)`.
 | 1 | `AlreadyInitialized` | `initialize` |
 | 2 | `NotInitialized` | any call before `initialize` |
 | 3 | `NonPositiveAmount` | `initialize`, `update_daily_cap`, `update_per_call_max` |
-| 4 | `DestinationAlreadyAllowed` | `add_allowlist_entry` |
+| 4 | `DestinationAlreadyAllowed` | `add_allowlist_entry`, `add_allowlist_entries` |
 | 5 | `DestinationNotFound` | `remove_allowlist_entry` |
 | 6 | `AgentAlreadyRegistered` | `add_agent` |
 | 7 | `AgentNotFound` | `remove_agent` |
 | 8 | `CannotRemoveLastAgent` | `remove_agent` |
 | 9 | `NoPendingOwner` | `accept_ownership`, `cancel_ownership_transfer` |
-| 10 | `AllowlistFull` | `add_allowlist_entry` when 50 destinations are already allowlisted |
+| 10 | `AllowlistFull` | `add_allowlist_entry` / `add_allowlist_entries` when 50 destinations are already allowlisted |
 | 11 | `AgentLimitReached` | `add_agent` when 10 agents are already registered |
 | 12 | `PendingOwnerExpired` | `accept_ownership` after the proposal's `expires_at_ledger` |
 

@@ -7,6 +7,7 @@ See the [GLOSSARY.md](docs/GLOSSARY.md) for definitions of key terms.
 If you're new to Soroban and want to see how to approve and block spends, follow this tutorial to get started quickly.
 
 [![CI](https://github.com/Bridle-Stellar/Bridle-Contract/actions/workflows/ci.yml/badge.svg)](https://github.com/Bridle-Stellar/Bridle-Contract/actions/workflows/ci.yml)
+[![Docs](https://img.shields.io/badge/docs-rustdoc-blue.svg)](https://bridle-stellar.github.io/Bridle-Contract/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Testnet](https://img.shields.io/badge/testnet-deployed-brightgreen.svg)](docs/DEPLOYMENTS.md)
 [![Status](https://img.shields.io/badge/status-testnet%20only%2C%20unaudited-orange.svg)](docs/THREAT_MODEL.md)

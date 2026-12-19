@@ -29,6 +29,10 @@ cargo test                          # unit tests, native target
 cargo build --target wasm32v1-none --release
 ```
 
+API docs for `main` are published to
+<https://bridle-stellar.github.io/Bridle-Contract/> by the `Docs` workflow.
+Build them locally with `cargo doc --no-deps --lib --open`.
+
 The wasm ends up at `target/wasm32v1-none/release/bridle_contract.wasm`.
 
 If you change a public type, function signature, or event, also update

@@ -36,6 +36,16 @@ jobs:
             exit 1
           }
 
+      - name: Check CHANGELOG has an entry for the tag
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          # A release heading looks like "## [0.2.0] - 2026-12-04".
+          if ! grep -F "## [${version}]" CHANGELOG.md | grep -q '^## '; then
+            echo "::error file=CHANGELOG.md::CHANGELOG.md has no '## [${version}]' section for tag ${GITHUB_REF_NAME}. Move the [Unreleased] notes under a '## [${version}] - YYYY-MM-DD' heading, merge that to main, and push the tag again (see RELEASING.md)."
+            exit 1
+          fi
+          echo "Found the CHANGELOG entry for ${version}."
+
       - name: Test
         run: cargo test --locked
 

@@ -67,6 +67,21 @@ jobs:
       - name: Audit dependencies
         run: cargo audit --deny warnings
 
+  # Fails if the release wasm grows past the budget in wasm-size-budget.txt
+  # (plus a small tolerance). See docs/WASM_SIZE.md.
+  wasm-size:
+    name: wasm size
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bridle_contract.wasm
+          path: target/wasm32v1-none/release
+      - name: Compare with budget
+        run: bash scripts/wasm-size.sh check
+
   # Licenses, banned crates and crate sources (deny.toml). Advisories are
   # left to the `audit` job above so the ignore list is not duplicated.
   deny:

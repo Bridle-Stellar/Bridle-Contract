@@ -131,6 +131,42 @@ pub struct OwnershipTransferred {
     pub new_owner: Address,
 }
 
+/// A loosening change was queued instead of applied, because a loosening
+/// delay is configured. `effective_at_ledger` is the first ledger at which
+/// it can be applied.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChangeQueued {
+    #[topic]
+    pub id: u32,
+    pub effective_at_ledger: u32,
+}
+
+/// A queued loosening change took effect. The usual event for the change
+/// itself (`daily_cap_updated`, `agent_added`, ...) is published too.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChangeApplied {
+    #[topic]
+    pub id: u32,
+}
+
+/// A queued loosening change was withdrawn, by the owner or because a
+/// tightening change made it obsolete.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChangeCancelled {
+    #[topic]
+    pub id: u32,
+}
+
+/// The loosening delay changed.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LoosenDelayUpdated {
+    pub new_delay: u32,
+}
+
 pub fn spend_approved(
     env: &soroban_sdk::Env,
     agent: &Address,
@@ -249,4 +285,24 @@ pub fn ownership_transferred(
         new_owner: new_owner.clone(),
     }
     .publish(env);
+}
+
+pub fn change_queued(env: &soroban_sdk::Env, id: u32, effective_at_ledger: u32) {
+    ChangeQueued {
+        id,
+        effective_at_ledger,
+    }
+    .publish(env);
+}
+
+pub fn change_applied(env: &soroban_sdk::Env, id: u32) {
+    ChangeApplied { id }.publish(env);
+}
+
+pub fn change_cancelled(env: &soroban_sdk::Env, id: u32) {
+    ChangeCancelled { id }.publish(env);
+}
+
+pub fn loosen_delay_updated(env: &soroban_sdk::Env, new_delay: u32) {
+    LoosenDelayUpdated { new_delay }.publish(env);
 }

@@ -72,6 +72,15 @@ pub enum DataKey {
     /// Running total for the current calendar day, plus the timestamp of
     /// the day it belongs to.
     SpendState,
+    /// Ledgers a loosening change must wait before it can take effect.
+    /// Absent means 0: loosening applies immediately, which is the
+    /// behaviour of every earlier revision. See [`ChangeKind`].
+    LoosenDelay,
+    /// Loosening changes that are queued but not yet applied
+    /// (`Vec<PendingChange>`). Absent when nothing is queued.
+    PendingChanges,
+    /// The id the next queued change will get. Ids are never reused.
+    NextChangeId,
 }
 
 /// A destination the owner has approved, tagged with a category.
@@ -262,4 +271,85 @@ pub fn get_spend_state(env: &Env) -> SpendState {
 
 pub fn set_spend_state(env: &Env, state: &SpendState) {
     env.storage().instance().set(&DataKey::SpendState, state);
+}
+
+/// Longest delay the owner can configure for loosening changes: 30 days
+/// of ledgers. A longer delay would also delay the owner's own legitimate
+/// changes beyond what the instance TTL comfortably covers.
+pub const MAX_LOOSEN_DELAY_LEDGERS: u32 = 30 * LEDGERS_PER_DAY;
+
+/// Maximum number of queued loosening changes. The queue lives in the
+/// instance entry like the allowlist, so it is bounded for the same reason
+/// (see [`MAX_ALLOWLIST_ENTRIES`]).
+pub const MAX_PENDING_CHANGES: u32 = 20;
+
+/// A policy change that makes the guardrails looser and therefore waits
+/// for the loosening delay before it takes effect. Tightening changes
+/// (lowering a cap, removing an agent or a destination, raising the
+/// delay) never use this type: they apply immediately.
+#[contracttype]
+#[derive(Clone)]
+pub enum ChangeKind {
+    /// Raise the daily cap to this value.
+    DailyCap(i128),
+    /// Raise the per-call maximum to this value.
+    PerCallMax(i128),
+    /// Register this agent.
+    AddAgent(Address),
+    /// Approve this destination.
+    AddAllowlistEntry(AllowlistEntry),
+    /// Lower the loosening delay to this value (a shorter delay is itself
+    /// a loosening, so it waits out the current delay).
+    LoosenDelay(u32),
+}
+
+/// A queued loosening change.
+#[contracttype]
+#[derive(Clone)]
+pub struct PendingChange {
+    /// Handle for `apply_pending_change` and `cancel_pending_change`.
+    pub id: u32,
+    pub kind: ChangeKind,
+    /// Ledger sequence at which the change was queued.
+    pub queued_at_ledger: u32,
+    /// First ledger sequence at which `apply_pending_change` succeeds.
+    pub effective_at_ledger: u32,
+}
+
+/// The configured loosening delay in ledgers; 0 when never set.
+pub fn get_loosen_delay(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::LoosenDelay)
+        .unwrap_or(0)
+}
+
+pub fn set_loosen_delay(env: &Env, delay: u32) {
+    env.storage().instance().set(&DataKey::LoosenDelay, &delay);
+}
+
+pub fn get_pending_changes(env: &Env) -> Vec<PendingChange> {
+    env.storage()
+        .instance()
+        .get(&DataKey::PendingChanges)
+        .unwrap_or_else(|| Vec::new(env))
+}
+
+pub fn set_pending_changes(env: &Env, changes: &Vec<PendingChange>) {
+    env.storage()
+        .instance()
+        .set(&DataKey::PendingChanges, changes);
+}
+
+/// Hand out the next change id and advance the counter.
+pub fn next_change_id(env: &Env) -> u32 {
+    let id: u32 = env
+        .storage()
+        .instance()
+        .get(&DataKey::NextChangeId)
+        .unwrap_or(0);
+    env.storage()
+        .instance()
+        .set(&DataKey::NextChangeId, &id.saturating_add(1));
+    id
 }

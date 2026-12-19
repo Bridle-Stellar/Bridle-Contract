@@ -109,14 +109,14 @@ mod storage;
 use soroban_sdk::{contract, contractimpl, panic_with_error, Address, Env, String, Symbol, Vec};
 
 /// Interface revision reported by `supported_interface`. See its docs.
-pub const INTERFACE_VERSION: u32 = 2;
+pub const INTERFACE_VERSION: u32 = 3;
 
 use errors::Error;
 use policy::{
     day_start, effective_spend_state, PolicySnapshot, RejectReason, SpendOutcome, SpendReceipt,
     SpendStatus,
 };
-use storage::{AllowlistEntry, PendingOwnership, Policy, SpendState};
+use storage::{AllowlistEntry, ChangeKind, PendingChange, PendingOwnership, Policy, SpendState};
 
 #[contract]
 pub struct BridleContract;
@@ -291,6 +291,8 @@ impl BridleContract {
             per_call_max: policy.per_call_max,
             kill_switch: policy.kill_switch,
             allowlist: storage::get_allowlist(&env),
+            loosen_delay_ledgers: storage::get_loosen_delay(&env),
+            pending_changes: storage::get_pending_changes(&env),
         }
     }
 
@@ -389,6 +391,13 @@ impl BridleContract {
         require_positive(&env, new_cap);
 
         let mut policy = storage::get_policy(&env);
+        if new_cap > policy.daily_cap && storage::get_loosen_delay(&env) > 0 {
+            queue_change(&env, ChangeKind::DailyCap(new_cap));
+            return;
+        }
+        if new_cap < policy.daily_cap {
+            drop_pending(&env, |kind| matches!(kind, ChangeKind::DailyCap(_)));
+        }
         policy.daily_cap = new_cap;
         storage::set_policy(&env, &policy);
         events::daily_cap_updated(&env, new_cap);
@@ -407,6 +416,13 @@ impl BridleContract {
         require_positive(&env, new_max);
 
         let mut policy = storage::get_policy(&env);
+        if new_max > policy.per_call_max && storage::get_loosen_delay(&env) > 0 {
+            queue_change(&env, ChangeKind::PerCallMax(new_max));
+            return;
+        }
+        if new_max < policy.per_call_max {
+            drop_pending(&env, |kind| matches!(kind, ChangeKind::PerCallMax(_)));
+        }
         policy.per_call_max = new_max;
         storage::set_policy(&env, &policy);
         events::per_call_max_updated(&env, new_max);
@@ -426,10 +442,19 @@ impl BridleContract {
         owner.require_auth();
         storage::bump(&env);
 
-        let mut allowlist = storage::get_allowlist(&env);
-        push_allowlist_entry(&env, &mut allowlist, &destination, &category);
-        storage::set_allowlist(&env, &allowlist);
-        events::allowlist_entry_added(&env, &destination, &category);
+        let entry = AllowlistEntry {
+            destination,
+            category,
+        };
+        if storage::get_loosen_delay(&env) > 0 {
+            // Validate now so a change that could never apply is rejected
+            // up front instead of sitting in the queue.
+            let mut probe = storage::get_allowlist(&env);
+            push_allowlist_entry(&env, &mut probe, &entry.destination, &entry.category);
+            queue_change(&env, ChangeKind::AddAllowlistEntry(entry));
+            return;
+        }
+        add_allowlist_now(&env, &entry);
     }
 
     /// Approve several destinations in one transaction. Each entry is
@@ -450,6 +475,14 @@ impl BridleContract {
         owner.require_auth();
         storage::bump(&env);
 
+        if storage::get_loosen_delay(&env) > 0 {
+            let mut probe = storage::get_allowlist(&env);
+            for entry in entries.iter() {
+                push_allowlist_entry(&env, &mut probe, &entry.destination, &entry.category);
+                queue_change(&env, ChangeKind::AddAllowlistEntry(entry));
+            }
+            return;
+        }
         let mut allowlist = storage::get_allowlist(&env);
         for entry in entries.iter() {
             push_allowlist_entry(&env, &mut allowlist, &entry.destination, &entry.category);
@@ -479,6 +512,9 @@ impl BridleContract {
                 allowlist.remove(i as u32);
                 storage::set_allowlist(&env, &allowlist);
                 events::allowlist_entry_removed(&env, &destination);
+                drop_pending(&env, |kind| {
+                    matches!(kind, ChangeKind::AddAllowlistEntry(e) if e.destination == destination)
+                });
             }
             None => panic_with_error!(&env, Error::DestinationNotFound),
         }
@@ -496,16 +532,13 @@ impl BridleContract {
         owner.require_auth();
         storage::bump(&env);
 
-        let mut agents = storage::get_agents(&env);
-        if agents.contains(&agent) {
-            panic_with_error!(&env, Error::AgentAlreadyRegistered);
+        if storage::get_loosen_delay(&env) > 0 {
+            let mut probe = storage::get_agents(&env);
+            push_agent(&env, &mut probe, &agent);
+            queue_change(&env, ChangeKind::AddAgent(agent));
+            return;
         }
-        if agents.len() >= storage::MAX_AGENTS {
-            panic_with_error!(&env, Error::AgentLimitReached);
-        }
-        agents.push_back(agent.clone());
-        storage::set_agents(&env, &agents);
-        events::agent_added(&env, &agent);
+        add_agent_now(&env, &agent);
     }
 
     /// Deregister an agent address; it immediately loses the ability to
@@ -536,6 +569,7 @@ impl BridleContract {
                 agents.remove(i as u32);
                 storage::set_agents(&env, &agents);
                 events::agent_removed(&env, &agent);
+                drop_pending(&env, |kind| matches!(kind, ChangeKind::AddAgent(a) if *a == agent));
             }
             None => panic_with_error!(&env, Error::AgentNotFound),
         }
@@ -640,6 +674,175 @@ impl BridleContract {
         storage::clear_pending_owner(&env);
         events::ownership_transferred(&env, &previous_owner, &pending.new_owner);
     }
+
+    // ---------------------------------------------------------------
+    // Loosening delay. A stolen owner key can otherwise raise the caps or
+    // approve a new destination instantly and drain the budget before
+    // anyone reacts. With a delay configured, every change that makes the
+    // guardrails looser is queued and takes effect only after
+    // `loosen_delay_ledgers` ledgers; changes that tighten them still
+    // apply at once.
+    // ---------------------------------------------------------------
+
+    /// Set how many ledgers a loosening change waits before it can be
+    /// applied. `0` (the default) turns the delay off. Raising the delay
+    /// is a tightening and applies at once; *lowering* it is a loosening,
+    /// so it is queued and waits out the current delay, otherwise a stolen
+    /// key could simply set it to 0 first.
+    ///
+    /// # Panics
+    /// - If `new_delay` exceeds `MAX_LOOSEN_DELAY_LEDGERS` ([`Error::LoosenDelayTooLong`]).
+    /// - If a queued change is needed and the queue is full ([`Error::PendingChangesFull`]).
+    pub fn set_loosen_delay(env: Env, new_delay: u32) {
+        let owner = storage::get_owner(&env);
+        owner.require_auth();
+        storage::bump(&env);
+        if new_delay > storage::MAX_LOOSEN_DELAY_LEDGERS {
+            panic_with_error!(&env, Error::LoosenDelayTooLong);
+        }
+        if new_delay < storage::get_loosen_delay(&env) {
+            queue_change(&env, ChangeKind::LoosenDelay(new_delay));
+            return;
+        }
+        storage::set_loosen_delay(&env, new_delay);
+        events::loosen_delay_updated(&env, new_delay);
+    }
+
+    /// Apply a queued loosening change once its delay has passed. Needs no
+    /// authorization: the owner already authorized the change when queuing
+    /// it, and anyone (a keeper, the dashboard) can finish the job. The
+    /// change takes effect exactly as the matching immediate call would,
+    /// including its events, plus a `change_applied` event.
+    ///
+    /// # Panics
+    /// - If `id` is not queued ([`Error::PendingChangeNotFound`]).
+    /// - If the delay has not passed yet ([`Error::PendingChangeNotReady`]).
+    /// - If the change no longer fits the current state, for example the
+    ///   destination was added another way in the meantime. The owner can
+    ///   then cancel it.
+    pub fn apply_pending_change(env: Env, id: u32) {
+        storage::require_initialized(&env);
+        storage::bump(&env);
+        let mut pending = storage::get_pending_changes(&env);
+        let index = pending
+            .iter()
+            .position(|c| c.id == id)
+            .unwrap_or_else(|| panic_with_error!(&env, Error::PendingChangeNotFound));
+        let change: PendingChange = pending
+            .get(index as u32)
+            .unwrap_or_else(|| panic_with_error!(&env, Error::PendingChangeNotFound));
+        if env.ledger().sequence() < change.effective_at_ledger {
+            panic_with_error!(&env, Error::PendingChangeNotReady);
+        }
+        pending.remove(index as u32);
+        storage::set_pending_changes(&env, &pending);
+        apply_change(&env, change.kind);
+        events::change_applied(&env, id);
+    }
+
+    /// Withdraw a queued loosening change. Owner only.
+    ///
+    /// # Panics
+    /// - If `id` is not queued ([`Error::PendingChangeNotFound`]).
+    pub fn cancel_pending_change(env: Env, id: u32) {
+        let owner = storage::get_owner(&env);
+        owner.require_auth();
+        storage::bump(&env);
+        let mut pending = storage::get_pending_changes(&env);
+        let index = pending
+            .iter()
+            .position(|c| c.id == id)
+            .unwrap_or_else(|| panic_with_error!(&env, Error::PendingChangeNotFound));
+        pending.remove(index as u32);
+        storage::set_pending_changes(&env, &pending);
+        events::change_cancelled(&env, id);
+    }
+}
+
+/// Put a loosening change in the queue, effective after the configured
+/// delay. Returns its id.
+fn queue_change(env: &Env, kind: ChangeKind) -> u32 {
+    let mut pending = storage::get_pending_changes(env);
+    if pending.len() >= storage::MAX_PENDING_CHANGES {
+        panic_with_error!(env, Error::PendingChangesFull);
+    }
+    let id = storage::next_change_id(env);
+    let queued_at_ledger = env.ledger().sequence();
+    let effective_at_ledger = queued_at_ledger.saturating_add(storage::get_loosen_delay(env));
+    pending.push_back(PendingChange {
+        id,
+        kind,
+        queued_at_ledger,
+        effective_at_ledger,
+    });
+    storage::set_pending_changes(env, &pending);
+    events::change_queued(env, id, effective_at_ledger);
+    id
+}
+
+/// Remove every queued change `should_drop` selects, publishing a
+/// `change_cancelled` event for each. Called by tightening changes so an
+/// older queued loosening of the same setting cannot undo them later.
+fn drop_pending(env: &Env, should_drop: impl Fn(&ChangeKind) -> bool) {
+    let pending = storage::get_pending_changes(env);
+    let mut kept = Vec::new(env);
+    for change in pending.iter() {
+        if should_drop(&change.kind) {
+            events::change_cancelled(env, change.id);
+        } else {
+            kept.push_back(change);
+        }
+    }
+    if kept.len() != pending.len() {
+        storage::set_pending_changes(env, &kept);
+    }
+}
+
+fn apply_change(env: &Env, kind: ChangeKind) {
+    match kind {
+        ChangeKind::DailyCap(cap) => {
+            let mut policy = storage::get_policy(env);
+            policy.daily_cap = cap;
+            storage::set_policy(env, &policy);
+            events::daily_cap_updated(env, cap);
+        }
+        ChangeKind::PerCallMax(max) => {
+            let mut policy = storage::get_policy(env);
+            policy.per_call_max = max;
+            storage::set_policy(env, &policy);
+            events::per_call_max_updated(env, max);
+        }
+        ChangeKind::AddAgent(agent) => add_agent_now(env, &agent),
+        ChangeKind::AddAllowlistEntry(entry) => add_allowlist_now(env, &entry),
+        ChangeKind::LoosenDelay(delay) => {
+            storage::set_loosen_delay(env, delay);
+            events::loosen_delay_updated(env, delay);
+        }
+    }
+}
+
+fn add_allowlist_now(env: &Env, entry: &AllowlistEntry) {
+    let mut allowlist = storage::get_allowlist(env);
+    push_allowlist_entry(env, &mut allowlist, &entry.destination, &entry.category);
+    storage::set_allowlist(env, &allowlist);
+    events::allowlist_entry_added(env, &entry.destination, &entry.category);
+}
+
+fn push_agent(env: &Env, agents: &mut Vec<Address>, agent: &Address) {
+    if agents.contains(agent) {
+        panic_with_error!(env, Error::AgentAlreadyRegistered);
+    }
+    if agents.len() >= storage::MAX_AGENTS {
+        panic_with_error!(env, Error::AgentLimitReached);
+    }
+    agents.push_back(agent.clone());
+}
+
+fn add_agent_now(env: &Env, agent: &Address) {
+    let mut agents = storage::get_agents(env);
+    push_agent(env, &mut agents, agent);
+    storage::set_agents(env, &agents);
+    events::agent_added(env, agent);
 }
 
 fn require_positive(env: &Env, amount: i128) {

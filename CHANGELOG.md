@@ -10,6 +10,15 @@ interface; `supported_interface()` reports the revision.
 
 ### Added
 
+- Loosening delay (interface revision 3). `set_loosen_delay(n)` makes
+  raising the daily cap or per-call max, adding an agent, adding an
+  allowlist entry and lowering the delay itself wait `n` ledgers.
+  Tightening is immediate. New `apply_pending_change` (anyone, after the
+  delay) and `cancel_pending_change` (owner); `get_policy` now also returns
+  `loosen_delay_ledgers` and `pending_changes`; four new events and error
+  codes 13-16. The default delay is 0, which keeps the old behaviour.
+  See `docs/INTERFACE.md#loosening-delay` and threat S13.
+
 - `docs/AUDIT_READINESS.md`: audit scope, invariants, known limitations
   and the SCF Audit Bank checklist with Bridle's current status.
 

@@ -31,7 +31,7 @@ page and [INTERFACE.md](INTERFACE.md). `i128` values are decimal **strings**
 in JSON (e.g. `"500000000"`), `u64`/`u32` are numbers in the CLI's decoded
 output, and addresses are `G…` (account) or `C…` (contract).
 
-## All 12 events
+## All 16 events
 
 | Event (topic 0) | Further topics, in order | Data map keys (sorted) | Emitted by |
 |---|---|---|---|
@@ -47,6 +47,10 @@ output, and addresses are `G…` (account) or `C…` (contract).
 | `ownership_transfer_proposed` | `current_owner: Address` | `expires_at_ledger: u32`, `pending_owner: Address` | `transfer_ownership` |
 | `ownership_transfer_cancelled` | `current_owner: Address` | `pending_owner: Address` | `cancel_ownership_transfer` |
 | `ownership_transferred` | `previous_owner: Address` | `new_owner: Address` | `accept_ownership` |
+| `change_queued` | `id: u32` | `effective_at_ledger: u32` | any loosening call while a loosening delay is set |
+| `change_applied` | `id: u32` | none (empty map) | `apply_pending_change` |
+| `change_cancelled` | `id: u32` | none (empty map) | `cancel_pending_change`, or a tightening call that makes a queued change obsolete |
+| `loosen_delay_updated` | none | `new_delay: u32` | `set_loosen_delay`, `apply_pending_change` |
 
 Events with no data fields still carry an **empty `ScMap`** as their value,
 not `Void` — check for an empty map, not for a missing value.

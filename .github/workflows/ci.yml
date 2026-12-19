@@ -67,6 +67,29 @@ jobs:
       - name: Audit dependencies
         run: cargo audit --deny warnings
 
+  # Fails if the functions in the built wasm's contract spec differ from the
+  # Functions table in docs/INTERFACE.md (added, removed, renamed or retyped
+  # function). See "Keeping this file in sync" in docs/INTERFACE.md.
+  interface-drift:
+    name: INTERFACE.md matches the built spec
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bridle_contract.wasm
+          path: target/wasm32v1-none/release
+      # Pin this to a release tag or commit once the team picks a CLI version.
+      - uses: stellar/stellar-cli@main
+      - name: Extract the spec
+        run: |
+          stellar contract info interface \
+            --wasm target/wasm32v1-none/release/bridle_contract.wasm \
+            --output json > spec.json
+      - name: Compare with docs/INTERFACE.md
+        run: python3 scripts/check_interface.py spec.json docs/INTERFACE.md
+
   # Builds the wasm twice from scratch in two different target
   # directories and fails if the bytes differ, so anyone can rebuild a
   # release from source and check its hash against the deployed one.

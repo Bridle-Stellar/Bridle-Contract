@@ -73,6 +73,36 @@ It's taken from two sources, not written from memory:
 If you change a `#[contracttype]`, `#[contractevent]` or a function
 signature, regenerate the spec and update this file in the same PR.
 
+## Keeping this file in sync
+
+CI builds the wasm, extracts its contract spec with `stellar contract info
+interface --output json`, and compares every function in it with the
+[Functions](#functions) table below: name, argument names and types, and
+return type. The `INTERFACE.md matches the built spec` job fails when a
+function was added, removed, renamed or retyped and the table was not
+updated, and prints the difference:
+
+```text
+- get_policy() -> PolicySnapshot    (in docs/INTERFACE.md, not in the built contract)
++ get_policy2() -> PolicySnapshot    (in the built contract, missing from docs/INTERFACE.md)
+```
+
+`-` lines are in this file only, `+` lines are in the built contract only.
+
+**To fix it,** edit the Functions table so it matches the `+` lines, using
+the same type spelling as the table (`Address`, `i128`, `Vec<AllowlistEntry>`,
+`()` for no return value), and commit it in the same PR. Update the affected
+types, errors and events sections too; the check only covers the function
+table. To run it locally:
+
+```bash
+cargo build --target wasm32v1-none --release
+stellar contract info interface \
+  --wasm target/wasm32v1-none/release/bridle_contract.wasm \
+  --output json > spec.json
+python3 scripts/check_interface.py spec.json docs/INTERFACE.md
+```
+
 ## Encoding rules
 
 These are how soroban-sdk maps the Rust types in this contract onto

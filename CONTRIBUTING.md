@@ -24,6 +24,7 @@ These are the same checks CI runs on every PR. Run them before you push:
 ```bash
 cargo fmt --all -- --check          # formatting
 cargo clippy --all-targets -- -D warnings
+cargo deny check licenses bans sources   # licenses, banned crates, sources (deny.toml)
 cargo test                          # unit tests, native target
 cargo build --target wasm32v1-none --release
 ```

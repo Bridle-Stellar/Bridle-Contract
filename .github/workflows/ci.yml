@@ -67,6 +67,17 @@ jobs:
       - name: Audit dependencies
         run: cargo audit --deny warnings
 
+  # Licenses, banned crates and crate sources (deny.toml). Advisories are
+  # left to the `audit` job above so the ignore list is not duplicated.
+  deny:
+    name: cargo deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses bans sources
+
   # Builds the wasm twice from scratch in two different target
   # directories and fails if the bytes differ, so anyone can rebuild a
   # release from source and check its hash against the deployed one.

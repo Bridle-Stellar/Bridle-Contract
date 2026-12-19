@@ -994,14 +994,20 @@ fn batch_add_is_all_or_nothing_on_a_duplicate() {
         category: symbol_short!("data"),
     });
     let result = s.client.try_add_allowlist_entries(&batch);
-    assert_eq!(result, Err(Ok(contract_error(Error::DestinationAlreadyAllowed))));
+    assert_eq!(
+        result,
+        Err(Ok(contract_error(Error::DestinationAlreadyAllowed)))
+    );
     assert_eq!(s.client.get_policy().allowlist.len(), 1);
 
     // A destination repeated inside the batch is rejected the same way.
     let mut batch = entries(&s.env, 1);
     batch.push_back(batch.get(0).unwrap());
     let result = s.client.try_add_allowlist_entries(&batch);
-    assert_eq!(result, Err(Ok(contract_error(Error::DestinationAlreadyAllowed))));
+    assert_eq!(
+        result,
+        Err(Ok(contract_error(Error::DestinationAlreadyAllowed)))
+    );
     assert_eq!(s.client.get_policy().allowlist.len(), 1);
 }
 
@@ -1014,6 +1020,109 @@ fn batch_add_enforces_the_allowlist_limit_atomically() {
     assert_eq!(result, Err(Ok(contract_error(Error::AllowlistFull))));
     assert_eq!(s.client.get_policy().allowlist.len(), 1);
 
-    s.client.add_allowlist_entries(&entries(&s.env, MAX_ALLOWLIST_ENTRIES - 1));
+    s.client
+        .add_allowlist_entries(&entries(&s.env, MAX_ALLOWLIST_ENTRIES - 1));
     assert_eq!(s.client.get_policy().allowlist.len(), MAX_ALLOWLIST_ENTRIES);
+}
+
+#[test]
+fn i128_extremes_approved_spend_and_overflow_rejected() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(10 * DAY);
+
+    let contract_id = env.register(BridleContract, ());
+    let client = BridleContractClient::new(&env, &contract_id);
+
+    let owner = Address::generate(&env);
+    let agent = Address::generate(&env);
+    let token = Address::generate(&env);
+    let destination = Address::generate(&env);
+
+    client.initialize(
+        &owner,
+        &agent,
+        &token,
+        &i128::MAX,
+        &i128::MAX,
+    );
+    client.add_allowlist_entry(&destination, &symbol_short!("pay"));
+
+    let outcome = client.check_and_record_spend(&agent, &destination, &token, &i128::MAX);
+    match outcome {
+        SpendOutcome::Approved(receipt) => {
+            assert_eq!(receipt.spent_today, i128::MAX);
+            assert_eq!(receipt.remaining_today, 0);
+        }
+        SpendOutcome::Rejected(reason) => panic!("expected approval, got {:?}", reason),
+    }
+
+    let status = client.get_spend_status();
+    assert_eq!(status.spent_today, i128::MAX);
+    assert_eq!(status.remaining_today, 0);
+    assert_eq!(status.daily_cap, i128::MAX);
+
+    // checked_add(i128::MAX, 1) overflows i128 and must be rejected, not trapped.
+    let outcome = client.check_and_record_spend(&agent, &destination, &token, &1i128);
+    assert_eq!(outcome, SpendOutcome::Rejected(RejectReason::ExceedsDailyCap));
+
+    let status = client.get_spend_status();
+    assert_eq!(status.spent_today, i128::MAX);
+}
+
+#[test]
+fn i128_extreme_negative_and_min_amount_rejected_without_trap() {
+    let s = setup();
+
+    assert_eq!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &i128::MIN),
+        SpendOutcome::Rejected(RejectReason::InvalidAmount)
+    );
+
+    // After a positive spend, MIN amount is still InvalidAmount (no arithmetic trap).
+    let _ = s
+        .client
+        .check_and_record_spend(&s.agent, &s.destination, &s.token, &100);
+    assert_eq!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &i128::MIN),
+        SpendOutcome::Rejected(RejectReason::InvalidAmount)
+    );
+}
+
+#[test]
+fn lowering_cap_below_spent_keeps_negative_remaining_without_overflow() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(10 * DAY);
+
+    let contract_id = env.register(BridleContract, ());
+    let client = BridleContractClient::new(&env, &contract_id);
+
+    let owner = Address::generate(&env);
+    let agent = Address::generate(&env);
+    let token = Address::generate(&env);
+    let destination = Address::generate(&env);
+
+    client.initialize(&owner, &agent, &token, &i128::MAX, &i128::MAX);
+    client.add_allowlist_entry(&destination, &symbol_short!("pay"));
+    client.check_and_record_spend(&agent, &destination, &token, &i128::MAX);
+
+    client.update_daily_cap(&1i128);
+    let status = client.get_spend_status();
+    assert_eq!(status.daily_cap, 1);
+    assert_eq!(status.spent_today, i128::MAX);
+    assert_eq!(status.remaining_today, 1i128 - i128::MAX);
+}
+
+#[test]
+fn day_start_at_u64_max_does_not_overflow() {
+    use crate::policy::{day_start, SECONDS_PER_DAY};
+
+    let ts = u64::MAX;
+    let start = day_start(ts);
+    assert_eq!(start, (ts / SECONDS_PER_DAY) * SECONDS_PER_DAY);
+    assert!(start <= ts);
+    assert!(ts - start < SECONDS_PER_DAY);
 }

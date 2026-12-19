@@ -320,7 +320,7 @@ impl BridleContract {
         SpendStatus {
             period_start: state.period_start,
             spent_today: state.spent_today,
-            remaining_today: policy.daily_cap - state.spent_today,
+            remaining_today: remaining_budget(policy.daily_cap, state.spent_today),
             daily_cap: policy.daily_cap,
         }
     }
@@ -699,7 +699,7 @@ fn evaluate_spend(
     let outcome = match (reason, spent_after) {
         (None, Some(spent_today)) => SpendOutcome::Approved(SpendReceipt {
             spent_today,
-            remaining_today: policy.daily_cap - spent_today,
+            remaining_today: remaining_budget(policy.daily_cap, spent_today),
         }),
         (Some(reason), _) => SpendOutcome::Rejected(reason),
         // Unreachable: `spent_after == None` always yields a reason above.

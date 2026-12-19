@@ -21,6 +21,13 @@ pub fn day_start(ts: u64) -> u64 {
     (ts / SECONDS_PER_DAY) * SECONDS_PER_DAY
 }
 
+/// Remaining budget after `spent_today`. Uses checked subtraction (defensive
+/// arithmetic review): under enforced invariants (`daily_cap > 0`,
+/// `spent_today >= 0`) this cannot underflow.
+pub fn remaining_budget(daily_cap: i128, spent_today: i128) -> i128 {
+    daily_cap.checked_sub(spent_today).unwrap_or(i128::MIN)
+}
+
 /// Returns the spend state to evaluate a request against *right now*,
 /// without persisting anything. If the stored state belongs to an earlier
 /// day, the correct current state is "zero spent so far today" — the

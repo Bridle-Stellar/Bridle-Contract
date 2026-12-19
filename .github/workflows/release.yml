@@ -60,6 +60,22 @@ jobs:
           echo "sha256=$(cut -d' ' -f1 bridle_contract.wasm.sha256)" >> "$GITHUB_OUTPUT"
           cat bridle_contract.wasm.sha256
 
+      - name: Install cargo-cyclonedx
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-cyclonedx
+
+      - name: Generate and validate the SBOM
+        run: |
+          # CycloneDX 1.5 JSON for the contract crate and its dependencies.
+          cargo cyclonedx --format json --spec-version 1.5 --override-filename bridle_contract.cdx
+          test -f bridle_contract.cdx.json
+          # Format check: right document type and spec version, and the
+          # dependency list is not empty.
+          jq -e '.bomFormat == "CycloneDX" and .specVersion == "1.5" and (.components | length) > 0' \
+            bridle_contract.cdx.json > /dev/null
+          echo "SBOM components: $(jq '.components | length' bridle_contract.cdx.json)"
+
       - name: Release notes
         run: |
           version="${GITHUB_REF_NAME#v}"
@@ -69,6 +85,8 @@ jobs:
             echo '```text'
             echo "${{ steps.hash.outputs.sha256 }}  bridle_contract.wasm"
             echo '```'
+            echo
+            echo "SBOM: \`bridle_contract.cdx.json\` (CycloneDX 1.5) lists the crates this wasm was built from."
             echo
             echo "**Testnet only, unaudited.** See docs/THREAT_MODEL.md."
             echo "Rebuild instructions: docs/BUILD_VERIFICATION.md."
@@ -89,4 +107,4 @@ jobs:
           gh release create "${GITHUB_REF_NAME}" \
             --title "${GITHUB_REF_NAME}" \
             --notes-file notes.md \
-            bridle_contract.wasm bridle_contract.wasm.sha256
+            bridle_contract.wasm bridle_contract.wasm.sha256 bridle_contract.cdx.json

@@ -39,6 +39,9 @@ Two conventions used below:
 | `add_agent` | stored owner | `Owner`, `Agents` | `Agents` | `agent_added` | 2, 6, 11 |
 | `remove_agent` | stored owner | `Owner`, `Agents` | `Agents` | `agent_removed` | 2, 7, 8 |
 | `set_kill_switch` | stored owner | `Owner`, `Policy` | `Policy` | `kill_switch_toggled` | 2 |
+| `set_guardian` | stored owner | `Owner` | `Guardian` | `guardian_set` | 2 |
+| `remove_guardian` | stored owner | `Owner`, `Guardian` | `Guardian` (removed) | `guardian_removed` | 2, 17 |
+| `guardian_stop` | stored guardian | `Guardian`, `Policy` | `Policy` (`kill_switch`) | `guardian_stopped`, `kill_switch_toggled` | 2, 17 |
 | `set_loosen_delay` | stored owner | `Owner`, `LoosenDelay`, `PendingChanges` | `LoosenDelay` or `PendingChanges` | `loosen_delay_updated` or `change_queued` | 13, 16 |
 | `apply_pending_change` | none | `PendingChanges`, plus whatever the change touches | `PendingChanges` and the changed key | `change_applied` plus the change's own event | 2, 4, 6, 10, 11, 14, 15 |
 | `cancel_pending_change` | stored owner | `Owner`, `PendingChanges` | `PendingChanges` | `change_cancelled` | 14 |
@@ -278,6 +281,32 @@ calls still apply at once. The full rules are in
 
 - **Auth:** stored owner.
 - **Errors:** `14 PendingChangeNotFound`.
+
+## Guardian
+
+A guardian is an optional address that can only turn the kill switch on.
+Design and key guidance: [GUARDIAN_DESIGN.md](GUARDIAN_DESIGN.md).
+
+### `set_guardian(guardian)`
+
+- **Auth:** stored owner.
+- **Storage:** writes `Guardian`. Bumps TTL. Replaces any previous guardian.
+- **Events:** `guardian_set(guardian)`.
+
+### `remove_guardian()`
+
+- **Auth:** stored owner. The guardian cannot remove itself.
+- **Errors:** `17 NoGuardian`.
+- **Events:** `guardian_removed(guardian)`.
+
+### `guardian_stop()`
+
+- **Auth:** the stored guardian, never a caller-supplied address.
+- **Storage:** reads `Guardian`, `Policy`; writes `Policy` (`kill_switch =
+  true`). Bumps TTL.
+- **Events:** `guardian_stopped(guardian)` and `kill_switch_toggled(true)`.
+- **Errors:** `17 NoGuardian`.
+- **Note:** idempotent. Only the owner can turn the kill switch back off.
 
 ## Ownership
 

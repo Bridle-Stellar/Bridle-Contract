@@ -1,7 +1,7 @@
 # Design: a guardian role that can only turn the kill switch on
 
-Status: proposed. The implementation is tracked in issue #95 and follows
-this document. Nothing here changes behaviour by itself.
+Status: implemented (issue #95). This document is the design the code
+follows; the wire format is in [INTERFACE.md](INTERFACE.md).
 
 ## Problem
 

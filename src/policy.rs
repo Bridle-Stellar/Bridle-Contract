@@ -101,6 +101,9 @@ pub struct PolicySnapshot {
     pub loosen_delay_ledgers: u32,
     /// Loosening changes that are queued and not yet applied.
     pub pending_changes: soroban_sdk::Vec<crate::storage::PendingChange>,
+    /// The address that can stop spending but never loosen anything, if
+    /// one is set.
+    pub guardian: Option<Address>,
 }
 
 /// Public snapshot of the current spend period, for dashboards.

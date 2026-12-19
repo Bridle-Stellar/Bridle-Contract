@@ -31,7 +31,7 @@ page and [INTERFACE.md](INTERFACE.md). `i128` values are decimal **strings**
 in JSON (e.g. `"500000000"`), `u64`/`u32` are numbers in the CLI's decoded
 output, and addresses are `G…` (account) or `C…` (contract).
 
-## All 16 events
+## All 19 events
 
 | Event (topic 0) | Further topics, in order | Data map keys (sorted) | Emitted by |
 |---|---|---|---|
@@ -51,6 +51,9 @@ output, and addresses are `G…` (account) or `C…` (contract).
 | `change_applied` | `id: u32` | none (empty map) | `apply_pending_change` |
 | `change_cancelled` | `id: u32` | none (empty map) | `cancel_pending_change`, or a tightening call that makes a queued change obsolete |
 | `loosen_delay_updated` | none | `new_delay: u32` | `set_loosen_delay`, `apply_pending_change` |
+| `guardian_set` | `guardian: Address` | none (empty map) | `set_guardian` |
+| `guardian_removed` | `guardian: Address` | none (empty map) | `remove_guardian` |
+| `guardian_stopped` | `guardian: Address` | none (empty map) | `guardian_stop` (together with `kill_switch_toggled(true)`) |
 
 Events with no data fields still carry an **empty `ScMap`** as their value,
 not `Void` — check for an empty map, not for a missing value.

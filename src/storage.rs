@@ -81,6 +81,9 @@ pub enum DataKey {
     PendingChanges,
     /// The id the next queued change will get. Ids are never reused.
     NextChangeId,
+    /// The guardian: an address that can only turn the kill switch on.
+    /// Absent when no guardian is set. See `docs/GUARDIAN_DESIGN.md`.
+    Guardian,
 }
 
 /// A destination the owner has approved, tagged with a category.
@@ -352,4 +355,16 @@ pub fn next_change_id(env: &Env) -> u32 {
         .instance()
         .set(&DataKey::NextChangeId, &id.saturating_add(1));
     id
+}
+
+pub fn get_guardian(env: &Env) -> Option<Address> {
+    env.storage().instance().get(&DataKey::Guardian)
+}
+
+pub fn set_guardian(env: &Env, guardian: &Address) {
+    env.storage().instance().set(&DataKey::Guardian, guardian);
+}
+
+pub fn clear_guardian(env: &Env) {
+    env.storage().instance().remove(&DataKey::Guardian);
 }

@@ -293,6 +293,7 @@ impl BridleContract {
             allowlist: storage::get_allowlist(&env),
             loosen_delay_ledgers: storage::get_loosen_delay(&env),
             pending_changes: storage::get_pending_changes(&env),
+            guardian: storage::get_guardian(&env),
         }
     }
 
@@ -756,6 +757,67 @@ impl BridleContract {
         pending.remove(index as u32);
         storage::set_pending_changes(&env, &pending);
         events::change_cancelled(&env, id);
+    }
+
+    // ---------------------------------------------------------------
+    // Guardian. A low-privilege key that can only stop spending, so it
+    // can live somewhere more exposed than the owner key. It has no way
+    // to loosen anything. See docs/GUARDIAN_DESIGN.md.
+    // ---------------------------------------------------------------
+
+    /// Set the guardian, replacing any previous one. Owner only. Setting a
+    /// guardian only adds a way to *stop* spending, so it applies at once
+    /// and is not subject to the loosening delay.
+    pub fn set_guardian(env: Env, guardian: Address) {
+        let owner = storage::get_owner(&env);
+        owner.require_auth();
+        storage::bump(&env);
+
+        storage::set_guardian(&env, &guardian);
+        events::guardian_set(&env, &guardian);
+    }
+
+    /// Remove the guardian. Owner only; the guardian cannot remove itself.
+    ///
+    /// # Panics
+    /// - If no guardian is set ([`Error::NoGuardian`]).
+    pub fn remove_guardian(env: Env) {
+        let owner = storage::get_owner(&env);
+        owner.require_auth();
+        storage::bump(&env);
+
+        let guardian = match storage::get_guardian(&env) {
+            Some(guardian) => guardian,
+            None => panic_with_error!(&env, Error::NoGuardian),
+        };
+        storage::clear_guardian(&env);
+        events::guardian_removed(&env, &guardian);
+    }
+
+    /// Turn the kill switch on. Requires the stored guardian's
+    /// authorization, never a caller-supplied address. This is the only
+    /// thing the guardian can do: there is no guardian call that turns the
+    /// kill switch off or changes any other rule, and only the owner can
+    /// resume spending with `set_kill_switch(false)`. Calling it while the
+    /// kill switch is already on succeeds and changes nothing.
+    ///
+    /// # Panics
+    /// - If the contract is not initialized ([`Error::NotInitialized`]).
+    /// - If no guardian is set ([`Error::NoGuardian`]).
+    pub fn guardian_stop(env: Env) {
+        storage::require_initialized(&env);
+        let guardian = match storage::get_guardian(&env) {
+            Some(guardian) => guardian,
+            None => panic_with_error!(&env, Error::NoGuardian),
+        };
+        guardian.require_auth();
+        storage::bump(&env);
+
+        let mut policy = storage::get_policy(&env);
+        policy.kill_switch = true;
+        storage::set_policy(&env, &policy);
+        events::guardian_stopped(&env, &guardian);
+        events::kill_switch_toggled(&env, true);
     }
 }
 

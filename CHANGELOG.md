@@ -18,6 +18,10 @@ interface; `supported_interface()` reports the revision.
   `loosen_delay_ledgers` and `pending_changes`; four new events and error
   codes 13-16. The default delay is 0, which keeps the old behaviour.
   See `docs/INTERFACE.md#loosening-delay` and threat S13.
+- Guardian role: `set_guardian` / `remove_guardian` (owner) and
+  `guardian_stop` (the guardian), a key that can only turn the kill switch
+  on. `get_policy` returns `guardian`; three new events, error 17
+  `NoGuardian`. Design in `docs/GUARDIAN_DESIGN.md`, threat S14.
 
 - `docs/AUDIT_READINESS.md`: audit scope, invariants, known limitations
   and the SCF Audit Bank checklist with Bridle's current status.

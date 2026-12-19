@@ -109,6 +109,9 @@ These are how soroban-sdk maps the Rust types in this contract onto
 | `add_agent` | `agent: Address` | `()` |
 | `remove_agent` | `agent: Address` | `()` |
 | `set_kill_switch` | `active: bool` | `()` |
+| `set_guardian` | `guardian: Address` | `()` |
+| `remove_guardian` | none | `()` |
+| `guardian_stop` | none | `()` |
 | `set_loosen_delay` | `new_delay: u32` | `()` |
 | `apply_pending_change` | `id: u32` | `()` |
 | `cancel_pending_change` | `id: u32` | `()` |
@@ -232,6 +235,7 @@ struct PolicySnapshot {
   agents:       Vec<Address>
   allowlist:    Vec<AllowlistEntry>
   daily_cap:    i128
+  guardian:     Option<Address>
   kill_switch:  bool
   loosen_delay_ledgers: u32
   owner:        Address
@@ -255,9 +259,11 @@ enum ChangeKind {
 }
 ```
 
-`loosen_delay_ledgers` and `pending_changes` are new in interface revision
-3 (see [Loosening delay](#loosening-delay)). The testnet examples below
-were read before that revision and do not show the two fields.
+`loosen_delay_ledgers`, `pending_changes` and `guardian` are new in
+interface revision 3 (see [Loosening delay](#loosening-delay) and
+[GUARDIAN_DESIGN.md](GUARDIAN_DESIGN.md)). `guardian` is `ScVal::Void` when
+no guardian is set and an `Address` otherwise. The testnet examples below
+were read before that revision and do not show the new fields.
 
 `category` is reserved, not enforced in v0.x. The contract stores and
 returns it, but no rule reads it.
@@ -426,6 +432,7 @@ surface as `Error(Contract, #N)`.
 | 14 | `PendingChangeNotFound` | `apply_pending_change`, `cancel_pending_change` |
 | 15 | `PendingChangeNotReady` | `apply_pending_change` before `effective_at_ledger` |
 | 16 | `LoosenDelayTooLong` | `set_loosen_delay` above 518,400 ledgers |
+| 17 | `NoGuardian` | `remove_guardian`, `guardian_stop` when no guardian is set |
 
 The limits are `MAX_ALLOWLIST_ENTRIES = 50` and `MAX_AGENTS = 10` in
 `src/storage.rs`. Why they are set there, with measurements, is in
@@ -461,6 +468,9 @@ Every event is a `#[contractevent]` with the spec's `data_format: map`:
 | `change_applied` | `id: u32` | none (empty map) (new in revision 3) |
 | `change_cancelled` | `id: u32` | none (empty map) (new in revision 3) |
 | `loosen_delay_updated` | none | `new_delay: u32` (new in revision 3) |
+| `guardian_set` | `guardian: Address` | none (empty map) (new in revision 3) |
+| `guardian_removed` | `guardian: Address` | none (empty map) (new in revision 3) |
+| `guardian_stopped` | `guardian: Address` | none (empty map) (new in revision 3). `kill_switch_toggled(true)` is published as well. |
 
 Events with no data fields still carry a data value: an empty `ScMap`,
 not `Void` (checked against the soroban-sdk 27 test host for

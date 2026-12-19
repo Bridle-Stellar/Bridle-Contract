@@ -167,6 +167,31 @@ pub struct LoosenDelayUpdated {
     pub new_delay: u32,
 }
 
+/// The owner set (or replaced) the guardian.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GuardianSet {
+    #[topic]
+    pub guardian: Address,
+}
+
+/// The owner removed the guardian.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GuardianRemoved {
+    #[topic]
+    pub guardian: Address,
+}
+
+/// The guardian turned the kill switch on. `kill_switch_toggled(true)` is
+/// published as well; this event says who did it.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GuardianStopped {
+    #[topic]
+    pub guardian: Address,
+}
+
 pub fn spend_approved(
     env: &soroban_sdk::Env,
     agent: &Address,
@@ -305,4 +330,25 @@ pub fn change_cancelled(env: &soroban_sdk::Env, id: u32) {
 
 pub fn loosen_delay_updated(env: &soroban_sdk::Env, new_delay: u32) {
     LoosenDelayUpdated { new_delay }.publish(env);
+}
+
+pub fn guardian_set(env: &soroban_sdk::Env, guardian: &Address) {
+    GuardianSet {
+        guardian: guardian.clone(),
+    }
+    .publish(env);
+}
+
+pub fn guardian_removed(env: &soroban_sdk::Env, guardian: &Address) {
+    GuardianRemoved {
+        guardian: guardian.clone(),
+    }
+    .publish(env);
+}
+
+pub fn guardian_stopped(env: &soroban_sdk::Env, guardian: &Address) {
+    GuardianStopped {
+        guardian: guardian.clone(),
+    }
+    .publish(env);
 }

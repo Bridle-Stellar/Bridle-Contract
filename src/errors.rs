@@ -58,4 +58,7 @@ pub enum Error {
     PendingChangeNotReady = 15,
     /// `set_loosen_delay` asked for more than `MAX_LOOSEN_DELAY_LEDGERS`.
     LoosenDelayTooLong = 16,
+    /// `remove_guardian` or `guardian_stop` was called while no guardian
+    /// is set.
+    NoGuardian = 17,
 }

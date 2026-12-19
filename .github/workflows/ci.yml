@@ -82,6 +82,25 @@ jobs:
       - name: Compare with budget
         run: bash scripts/wasm-size.sh check
 
+  # Measures worst-case spend and add cost on the release wasm and fails if
+  # it exceeds docs/cost-baseline.csv by more than the tolerance. See
+  # docs/COSTS.md, "Regression gate".
+  cost-regression:
+    name: cost regression
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32v1-none
+      - uses: Swatinem/rust-cache@v2
+      - name: Build wasm
+        run: cargo build --target wasm32v1-none --release
+      - name: Compare with baseline
+        env:
+          COST_TOLERANCE_PERCENT: ${{ vars.COST_TOLERANCE_PERCENT || '5' }}
+        run: cargo test --release cost_regression -- --ignored --nocapture
+
   # Licenses, banned crates and crate sources (deny.toml). Advisories are
   # left to the `audit` job above so the ignore list is not duplicated.
   deny:

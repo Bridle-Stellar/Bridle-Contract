@@ -356,6 +356,24 @@ cargo build --target wasm32v1-none --release
 The optimized artifact lands at
 `target/wasm32v1-none/release/bridle_contract.wasm`.
 
+### Shortcuts with `just`
+
+If you have [`just`](https://github.com/casey/just) installed, the
+[`justfile`](justfile) wraps the commands above and the ones CI runs. It is
+optional: nothing in the build depends on it.
+
+| Command | Does |
+|---|---|
+| `just` | List the recipes |
+| `just build` | `cargo build` |
+| `just test` | `cargo test` |
+| `just lint` | `cargo fmt --check` and `cargo clippy -D warnings` |
+| `just fmt` | `cargo fmt --all` |
+| `just wasm` | Build the release wasm |
+| `just doc` | Build and open the rustdoc |
+| `just cost-report` | Worst-case resource costs, see [docs/COSTS.md](docs/COSTS.md) |
+| `just ci` | Lint, test and wasm build, as CI does |
+
 ## Deploy to Testnet
 
 A live testnet deployment, with every command and transaction hash, is

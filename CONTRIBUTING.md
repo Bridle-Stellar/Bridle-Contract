@@ -28,6 +28,10 @@ cargo test                          # unit tests, native target
 cargo build --target wasm32v1-none --release
 ```
 
+If you have [`just`](https://github.com/casey/just), `just ci` runs the
+three checks above in one go, and `just` lists the other shortcuts (see the
+`justfile`). It is a convenience; plain cargo works the same.
+
 The wasm ends up at `target/wasm32v1-none/release/bridle_contract.wasm`.
 
 If you change a public type, function signature, or event, also update

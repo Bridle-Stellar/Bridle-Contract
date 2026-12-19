@@ -67,6 +67,15 @@ jobs:
       - name: Audit dependencies
         run: cargo audit --deny warnings
 
+  # Spell check over docs, source comments and everything else. Config and
+  # allowed domain words: .typos.toml.
+  typos:
+    name: typos
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: crate-ci/typos@v1
+
   # Builds the wasm twice from scratch in two different target
   # directories and fails if the bytes differ, so anyone can rebuild a
   # release from source and check its hash against the deployed one.

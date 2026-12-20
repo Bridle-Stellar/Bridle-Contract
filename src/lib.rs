@@ -109,7 +109,7 @@ mod storage;
 use soroban_sdk::{contract, contractimpl, panic_with_error, Address, Env, String, Symbol, Vec};
 
 /// Interface revision reported by `supported_interface`. See its docs.
-pub const INTERFACE_VERSION: u32 = 2;
+pub const INTERFACE_VERSION: u32 = 3;
 
 use errors::Error;
 use policy::{
@@ -233,6 +233,12 @@ impl BridleContract {
                 events::spend_rejected(&env, &agent, &destination, &token, amount, reason);
             }
             SpendOutcome::Approved(ref receipt) => {
+                // First approved spend of a new day: report the day that ended.
+                let stored = storage::get_spend_state(&env);
+                if stored.period_start != eval.period_start {
+                    events::daily_rollover(&env, stored.period_start, stored.spent_today);
+                }
+                storage::set_last_spend(&env, &agent, env.ledger().sequence());
                 storage::set_spend_state(
                     &env,
                     &SpendState {
@@ -323,6 +329,27 @@ impl BridleContract {
             remaining_today: policy.daily_cap - state.spent_today,
             daily_cap: policy.daily_cap,
         }
+    }
+
+    /// Amount left in today's daily cap, never negative. Uses the effective
+    /// (rolled-over) state like [`Self::get_spend_status`]: on a new day it
+    /// is the whole cap. If the owner lowered the cap below what was already
+    /// spent today, it is 0 rather than negative.
+    ///
+    /// # Panics
+    /// - If the contract has not been initialized ([`Error::NotInitialized`]).
+    pub fn get_remaining_today(env: Env) -> i128 {
+        storage::require_initialized(&env);
+        let policy = storage::get_policy(&env);
+        let state = effective_spend_state(env.ledger().timestamp(), &storage::get_spend_state(&env));
+        (policy.daily_cap - state.spent_today).max(0)
+    }
+
+    /// The minimum number of ledgers required between one agent's approved
+    /// spends. 0 means the rule is off (the default).
+    pub fn get_min_spend_gap(env: Env) -> u32 {
+        storage::require_initialized(&env);
+        storage::get_min_gap(&env)
     }
 
     /// The crate version this wasm was built from, e.g. `"0.2.0"`. Taken
@@ -535,10 +562,28 @@ impl BridleContract {
                 let mut agents = agents;
                 agents.remove(i as u32);
                 storage::set_agents(&env, &agents);
+                storage::clear_last_spend(&env, &agent);
                 events::agent_removed(&env, &agent);
             }
             None => panic_with_error!(&env, Error::AgentNotFound),
         }
+    }
+
+    /// Set the minimum number of ledgers between one agent's approved spends.
+    /// A spend sooner than that is declined with
+    /// [`RejectReason::SpendTooSoon`]. 0 turns the rule off (the default).
+    /// Only approved spends start the clock, so a declined request does not
+    /// delay the next one.
+    ///
+    /// # Panics
+    /// - If not called with the owner's authorization.
+    pub fn set_min_spend_gap(env: Env, ledgers: u32) {
+        let owner = storage::get_owner(&env);
+        owner.require_auth();
+        storage::bump(&env);
+
+        storage::set_min_gap(&env, ledgers);
+        events::min_spend_gap_updated(&env, ledgers);
     }
 
     /// Flip the kill switch. `true` instantly blocks every spend
@@ -662,7 +707,8 @@ struct SpendEvaluation {
 ///
 /// Checks run in this order and the first failure wins:
 /// `InvalidAmount`, `UnknownAgent`, `KillSwitchActive`, `WrongToken`,
-/// `DestinationNotAllowed`, `ExceedsPerCallMax`, `ExceedsDailyCap`.
+/// `DestinationNotAllowed`, `ExceedsPerCallMax`, `ExceedsDailyCap`,
+/// `SpendTooSoon`.
 fn evaluate_spend(
     env: &Env,
     agent: &Address,
@@ -678,6 +724,12 @@ fn evaluate_spend(
     // absurd owner-set caps; treat it as over the cap rather than trap.
     let spent_after = state.spent_today.checked_add(amount);
 
+    // Off when the gap is 0. Compared in ledger sequence numbers.
+    let gap = storage::get_min_gap(env);
+    let too_soon = gap > 0
+        && storage::get_last_spend(env, agent)
+            .is_some_and(|last| env.ledger().sequence() < last.saturating_add(gap));
+
     let reason = if amount <= 0 {
         Some(RejectReason::InvalidAmount)
     } else if !storage::get_agents(env).contains(agent) {
@@ -692,6 +744,8 @@ fn evaluate_spend(
         Some(RejectReason::ExceedsPerCallMax)
     } else if spent_after.is_none_or(|s| s > policy.daily_cap) {
         Some(RejectReason::ExceedsDailyCap)
+    } else if too_soon {
+        Some(RejectReason::SpendTooSoon)
     } else {
         None
     };

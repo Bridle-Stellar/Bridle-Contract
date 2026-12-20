@@ -10,6 +10,14 @@ interface; `supported_interface()` reports the revision.
 
 ### Added
 
+- `get_remaining_today()`: the amount left in today's cap, never negative (#101).
+- `set_min_spend_gap` / `get_min_spend_gap` and `RejectReason::SpendTooSoon`: an
+  optional minimum number of ledgers between an agent's approved spends, off by
+  default (#102). Interface revision 3: a new `RejectReason` variant changes the
+  union old clients decode.
+- `daily_rollover` event on the first approved spend of a new day (#103).
+- `rust-version = "1.91"` and an MSRV CI job (#104).
+
 - `docs/AUDIT_READINESS.md`: audit scope, invariants, known limitations
   and the SCF Audit Bank checklist with Bridle's current status.
 

@@ -61,6 +61,9 @@ pub enum RejectReason {
     ExceedsPerCallMax,
     /// `amount` would push today's cumulative spend over the daily cap.
     ExceedsDailyCap,
+    /// The agent's previous approved spend was fewer than the configured
+    /// minimum number of ledgers ago (`set_min_spend_gap`).
+    SpendTooSoon,
 }
 
 /// Details of a spend that passed every check.

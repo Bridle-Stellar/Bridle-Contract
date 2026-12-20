@@ -72,6 +72,10 @@ pub enum DataKey {
     /// Running total for the current calendar day, plus the timestamp of
     /// the day it belongs to.
     SpendState,
+    /// Minimum ledgers between one agent's approved spends. Absent or 0 = off.
+    MinSpendGap,
+    /// Ledger sequence of an agent's last approved spend.
+    LastSpend(Address),
 }
 
 /// A destination the owner has approved, tagged with a category.
@@ -226,6 +230,28 @@ pub fn get_agents(env: &Env) -> Vec<Address> {
 
 pub fn set_agents(env: &Env, agents: &Vec<Address>) {
     env.storage().instance().set(&DataKey::Agents, agents);
+}
+
+pub fn get_min_gap(env: &Env) -> u32 {
+    env.storage().instance().get(&DataKey::MinSpendGap).unwrap_or(0)
+}
+
+pub fn set_min_gap(env: &Env, ledgers: u32) {
+    env.storage().instance().set(&DataKey::MinSpendGap, &ledgers);
+}
+
+pub fn get_last_spend(env: &Env, agent: &Address) -> Option<u32> {
+    env.storage().instance().get(&DataKey::LastSpend(agent.clone()))
+}
+
+pub fn set_last_spend(env: &Env, agent: &Address, ledger: u32) {
+    env.storage()
+        .instance()
+        .set(&DataKey::LastSpend(agent.clone()), &ledger);
+}
+
+pub fn clear_last_spend(env: &Env, agent: &Address) {
+    env.storage().instance().remove(&DataKey::LastSpend(agent.clone()));
 }
 
 pub fn get_policy(env: &Env) -> Policy {

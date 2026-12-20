@@ -38,6 +38,7 @@ Two conventions used below:
 | `remove_allowlist_entry` | stored owner | `Owner`, `Allowlist` | `Allowlist` | `allowlist_entry_removed` | 2, 5 |
 | `add_agent` | stored owner | `Owner`, `Agents` | `Agents` | `agent_added` | 2, 6, 11 |
 | `remove_agent` | stored owner | `Owner`, `Agents` | `Agents` | `agent_removed` | 2, 7, 8 |
+| `set_min_spend_gap` | stored owner | `Owner` | `MinSpendGap` | `min_spend_gap_updated` | 2 |
 | `set_kill_switch` | stored owner | `Owner`, `Policy` | `Policy` | `kill_switch_toggled` | 2 |
 | `transfer_ownership` | stored owner | `Owner` | `PendingOwner` | `ownership_transfer_proposed` | 2 |
 | `cancel_ownership_transfer` | stored owner | `Owner`, `PendingOwner` | `PendingOwner` (removed) | `ownership_transfer_cancelled` | 2, 9 |

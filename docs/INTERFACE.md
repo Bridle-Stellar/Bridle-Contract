@@ -96,6 +96,9 @@ These are how soroban-sdk maps the Rust types in this contract onto
 | `initialize` | `owner: Address, agent: Address, token: Address, daily_cap: i128, per_call_max: i128` | `()` |
 | `check_and_record_spend` | `agent: Address, destination: Address, token: Address, amount: i128` | `SpendOutcome` |
 | `preview_spend` | `agent: Address, destination: Address, token: Address, amount: i128` | `SpendOutcome` |
+| `get_remaining_today` | none | `i128` (never negative) |
+| `get_min_spend_gap` | none | `u32` |
+| `set_min_spend_gap` | `ledgers: u32` | `()` |
 | `get_policy` | none | `PolicySnapshot` |
 | `is_agent` | `address: Address` | `bool` |
 | `get_spend_status` | none | `SpendStatus` |
@@ -221,6 +224,7 @@ different; see the doc comment on that function in `src/lib.rs`.
 | `DestinationNotAllowed` | `destination` is not on the allowlist. |
 | `ExceedsPerCallMax` | `amount > per_call_max`. |
 | `ExceedsDailyCap` | `spent_today + amount > daily_cap`. |
+| `SpendTooSoon` | The agent's last approved spend was fewer than `get_min_spend_gap()` ledgers ago. Evaluated last. Off by default. |
 
 ### `PolicySnapshot` (from `get_policy`)
 

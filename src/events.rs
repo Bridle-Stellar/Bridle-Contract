@@ -47,6 +47,26 @@ pub struct SpendRejected {
     pub reason: RejectReason,
 }
 
+/// The first approved spend of a new UTC day reset the counter. Carries the
+/// day that just ended so dashboards need not infer the boundary from
+/// timestamps. Emitted only by `check_and_record_spend`, never by
+/// `preview_spend`, and at most once per rollover.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DailyRollover {
+    /// Start (00:00 UTC) of the day that ended.
+    pub previous_period_start: u64,
+    /// Total approved spend recorded for that day.
+    pub previous_total: i128,
+}
+
+/// The owner changed the minimum gap between an agent's approved spends.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MinSpendGapUpdated {
+    pub ledgers: u32,
+}
+
 /// The owner changed the daily spend cap.
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -148,6 +168,18 @@ pub fn spend_approved(
         remaining_today: receipt.remaining_today,
     }
     .publish(env);
+}
+
+pub fn daily_rollover(env: &soroban_sdk::Env, previous_period_start: u64, previous_total: i128) {
+    DailyRollover {
+        previous_period_start,
+        previous_total,
+    }
+    .publish(env);
+}
+
+pub fn min_spend_gap_updated(env: &soroban_sdk::Env, ledgers: u32) {
+    MinSpendGapUpdated { ledgers }.publish(env);
 }
 
 pub fn spend_rejected(

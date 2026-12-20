@@ -10,6 +10,15 @@ interface; `supported_interface()` reports the revision.
 
 ### Added
 
+- `check_and_record_spend_with_ref`: spend check with a 32-byte reference and
+  a companion `spend_referenced` event (#97). `spend_approved` is unchanged.
+- `set_agent_paused` and `RejectReason::AgentPaused`: pause one agent without
+  stopping the others (#99). Interface revision 3: a new `RejectReason`
+  variant changes the union old clients decode.
+- `docs/OWNER_KEY_RECOVERY.md`: design comparison for owner key recovery (#98).
+- `bridle-oz-policy/`: prototype crate implementing OpenZeppelin's `Policy` trait with
+  the per-call max and kill switch (#100). Standalone, on soroban-sdk 28.
+
 - `docs/AUDIT_READINESS.md`: audit scope, invariants, known limitations
   and the SCF Audit Bank checklist with Bridle's current status.
 

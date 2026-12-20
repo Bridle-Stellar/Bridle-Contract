@@ -106,10 +106,12 @@ mod events;
 mod policy;
 mod storage;
 
-use soroban_sdk::{contract, contractimpl, panic_with_error, Address, Env, String, Symbol, Vec};
+use soroban_sdk::{
+    contract, contractimpl, panic_with_error, Address, BytesN, Env, String, Symbol, Vec,
+};
 
 /// Interface revision reported by `supported_interface`. See its docs.
-pub const INTERFACE_VERSION: u32 = 2;
+pub const INTERFACE_VERSION: u32 = 3;
 
 use errors::Error;
 use policy::{
@@ -227,23 +229,38 @@ impl BridleContract {
         // is still activity, and it keeps the guardrails reachable.
         storage::bump(&env);
 
-        let eval = evaluate_spend(&env, &agent, &destination, &token, amount);
-        match eval.outcome {
-            SpendOutcome::Rejected(reason) => {
-                events::spend_rejected(&env, &agent, &destination, &token, amount, reason);
-            }
-            SpendOutcome::Approved(ref receipt) => {
-                storage::set_spend_state(
-                    &env,
-                    &SpendState {
-                        period_start: eval.period_start,
-                        spent_today: receipt.spent_today,
-                    },
-                );
-                events::spend_approved(&env, &agent, &destination, &token, amount, receipt);
-            }
+        apply_spend(&env, &agent, &destination, &token, amount)
+    }
+
+    /// Same as [`Self::check_and_record_spend`], plus a 32-byte `reference`
+    /// (for x402, a hash of the paid resource). On approval it emits the usual
+    /// `spend_approved` event unchanged, followed by a `spend_referenced`
+    /// event whose topics are the agent and the reference, so a receipt can
+    /// be matched to the resource it paid for. Old clients that only decode
+    /// `spend_approved` keep working.
+    ///
+    /// The reference is a fixed `BytesN<32>`, so its size limit is enforced by
+    /// the type. It is an argument of the call, so the agent's signed
+    /// authorization covers it: a relayer cannot swap it. It is public on
+    /// chain: use a hash, never a URL or an identifier that reveals what was
+    /// bought. A rejected spend emits no `spend_referenced` event.
+    pub fn check_and_record_spend_with_ref(
+        env: Env,
+        agent: Address,
+        destination: Address,
+        token: Address,
+        amount: i128,
+        reference: BytesN<32>,
+    ) -> SpendOutcome {
+        storage::require_initialized(&env);
+        agent.require_auth();
+        storage::bump(&env);
+
+        let outcome = apply_spend(&env, &agent, &destination, &token, amount);
+        if let SpendOutcome::Approved(_) = outcome {
+            events::spend_referenced(&env, &agent, &reference, &destination, &token, amount);
         }
-        eval.outcome
+        outcome
     }
 
     /// Dry run of [`Self::check_and_record_spend`]: returns the exact
@@ -535,10 +552,46 @@ impl BridleContract {
                 let mut agents = agents;
                 agents.remove(i as u32);
                 storage::set_agents(&env, &agents);
+                // Drop a stale pause so re-adding the agent later starts active.
+                let mut paused = storage::get_paused_agents(&env);
+                if let Some(p) = paused.iter().position(|a| a == agent) {
+                    paused.remove(p as u32);
+                    storage::set_paused_agents(&env, &paused);
+                }
                 events::agent_removed(&env, &agent);
             }
             None => panic_with_error!(&env, Error::AgentNotFound),
         }
+    }
+
+    /// Pause (`true`) or resume (`false`) one registered agent. A paused agent's
+    /// spends are rejected with [`RejectReason::AgentPaused`]; every other agent
+    /// is unaffected, unlike the kill switch. Tightening and loosening are both
+    /// immediate. Setting the state an agent already has is a no-op that emits
+    /// no event.
+    ///
+    /// # Panics
+    /// - If not called with the owner's authorization.
+    /// - If `agent` is not registered ([`Error::AgentNotFound`]).
+    pub fn set_agent_paused(env: Env, agent: Address, paused: bool) {
+        let owner = storage::get_owner(&env);
+        owner.require_auth();
+        storage::bump(&env);
+
+        if !storage::get_agents(&env).contains(&agent) {
+            panic_with_error!(&env, Error::AgentNotFound);
+        }
+        let mut list = storage::get_paused_agents(&env);
+        let position = list.iter().position(|a| a == agent);
+        match (paused, position) {
+            (true, None) => list.push_back(agent.clone()),
+            (false, Some(i)) => {
+                list.remove(i as u32);
+            }
+            _ => return,
+        }
+        storage::set_paused_agents(&env, &list);
+        events::agent_pause_changed(&env, &agent, paused);
     }
 
     /// Flip the kill switch. `true` instantly blocks every spend
@@ -661,7 +714,7 @@ struct SpendEvaluation {
 /// emits based on its result; `preview_spend` just returns it.
 ///
 /// Checks run in this order and the first failure wins:
-/// `InvalidAmount`, `UnknownAgent`, `KillSwitchActive`, `WrongToken`,
+/// `InvalidAmount`, `UnknownAgent`, `AgentPaused`, `KillSwitchActive`, `WrongToken`,
 /// `DestinationNotAllowed`, `ExceedsPerCallMax`, `ExceedsDailyCap`.
 fn evaluate_spend(
     env: &Env,
@@ -682,6 +735,8 @@ fn evaluate_spend(
         Some(RejectReason::InvalidAmount)
     } else if !storage::get_agents(env).contains(agent) {
         Some(RejectReason::UnknownAgent)
+    } else if storage::get_paused_agents(env).contains(agent) {
+        Some(RejectReason::AgentPaused)
     } else if policy.kill_switch {
         Some(RejectReason::KillSwitchActive)
     } else if *token != policy.token {
@@ -709,6 +764,35 @@ fn evaluate_spend(
         outcome,
         period_start: state.period_start,
     }
+}
+
+/// Evaluates a spend and, when approved, records it and emits the events.
+/// Shared by `check_and_record_spend` and `check_and_record_spend_with_ref`,
+/// so the two cannot disagree.
+fn apply_spend(
+    env: &Env,
+    agent: &Address,
+    destination: &Address,
+    token: &Address,
+    amount: i128,
+) -> SpendOutcome {
+    let eval = evaluate_spend(env, agent, destination, token, amount);
+    match eval.outcome {
+        SpendOutcome::Rejected(reason) => {
+            events::spend_rejected(env, agent, destination, token, amount, reason);
+        }
+        SpendOutcome::Approved(ref receipt) => {
+            storage::set_spend_state(
+                env,
+                &SpendState {
+                    period_start: eval.period_start,
+                    spent_today: receipt.spent_today,
+                },
+            );
+            events::spend_approved(env, agent, destination, token, amount, receipt);
+        }
+    }
+    eval.outcome
 }
 
 fn is_allowed(env: &Env, destination: &Address) -> bool {

@@ -61,6 +61,9 @@ pub enum RejectReason {
     ExceedsPerCallMax,
     /// `amount` would push today's cumulative spend over the daily cap.
     ExceedsDailyCap,
+    /// The owner paused this agent with `set_agent_paused`. Other agents
+    /// are unaffected.
+    AgentPaused,
 }
 
 /// Details of a spend that passed every check.

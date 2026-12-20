@@ -994,14 +994,20 @@ fn batch_add_is_all_or_nothing_on_a_duplicate() {
         category: symbol_short!("data"),
     });
     let result = s.client.try_add_allowlist_entries(&batch);
-    assert_eq!(result, Err(Ok(contract_error(Error::DestinationAlreadyAllowed))));
+    assert_eq!(
+        result,
+        Err(Ok(contract_error(Error::DestinationAlreadyAllowed)))
+    );
     assert_eq!(s.client.get_policy().allowlist.len(), 1);
 
     // A destination repeated inside the batch is rejected the same way.
     let mut batch = entries(&s.env, 1);
     batch.push_back(batch.get(0).unwrap());
     let result = s.client.try_add_allowlist_entries(&batch);
-    assert_eq!(result, Err(Ok(contract_error(Error::DestinationAlreadyAllowed))));
+    assert_eq!(
+        result,
+        Err(Ok(contract_error(Error::DestinationAlreadyAllowed)))
+    );
     assert_eq!(s.client.get_policy().allowlist.len(), 1);
 }
 
@@ -1014,6 +1020,44 @@ fn batch_add_enforces_the_allowlist_limit_atomically() {
     assert_eq!(result, Err(Ok(contract_error(Error::AllowlistFull))));
     assert_eq!(s.client.get_policy().allowlist.len(), 1);
 
-    s.client.add_allowlist_entries(&entries(&s.env, MAX_ALLOWLIST_ENTRIES - 1));
+    s.client
+        .add_allowlist_entries(&entries(&s.env, MAX_ALLOWLIST_ENTRIES - 1));
     assert_eq!(s.client.get_policy().allowlist.len(), MAX_ALLOWLIST_ENTRIES);
+}
+
+#[test]
+fn repeated_same_spend_request_cannot_double_count_budget() {
+    // Soroban host nonce/signature replay rejection is not modeled by
+    // `mock_all_auths()`. This test covers the contract-observable property:
+    // submitting the same spend request again is evaluated against current
+    // recorded state, so an already-recorded spend cannot be counted twice.
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(10 * DAY);
+
+    let contract_id = env.register(BridleContract, ());
+    let client = BridleContractClient::new(&env, &contract_id);
+
+    let owner = Address::generate(&env);
+    let agent = Address::generate(&env);
+    let token = Address::generate(&env);
+    let destination = Address::generate(&env);
+
+    client.initialize(&owner, &agent, &token, &100i128, &100i128);
+    client.add_allowlist_entry(&destination, &symbol_short!("pay"));
+
+    let first = client.check_and_record_spend(&agent, &destination, &token, &100i128);
+    assert!(matches!(first, SpendOutcome::Approved(_)));
+
+    // Same request again in the same period: if it were double-counted, spent_today
+    // would become 200. The contract instead re-evaluates and rejects it.
+    let second = client.check_and_record_spend(&agent, &destination, &token, &100i128);
+    assert_eq!(
+        second,
+        SpendOutcome::Rejected(RejectReason::ExceedsDailyCap)
+    );
+
+    let status = client.get_spend_status();
+    assert_eq!(status.spent_today, 100);
+    assert_eq!(status.remaining_today, 0);
 }

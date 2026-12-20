@@ -54,6 +54,24 @@ jobs:
           path: target/wasm32v1-none/release/bridle_contract.wasm
           if-no-files-found: error
 
+  # Builds with the oldest Rust the crate claims to support (`rust-version`
+  # in Cargo.toml). When soroban-sdk's own minimum rises, raise both together.
+  msrv:
+    name: MSRV build (Rust 1.91)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.91
+        uses: dtolnay/rust-toolchain@1.91.0
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build and compile tests
+        run: |
+          cargo build --locked
+          cargo test --locked --no-run
+
   # Fails on any RustSec advisory (vulnerability, unmaintained or yanked
   # crate) affecting Cargo.lock.
   audit:

@@ -2,6 +2,9 @@
 name = "bridle-contract"
 version = "0.2.0"
 edition = "2021"
+# Minimum supported Rust version. soroban-sdk 27.0.6 declares rust-version 1.91.0
+# (crates.io), so nothing older can build this crate. CI builds with exactly this.
+rust-version = "1.91"
 license = "MIT"
 description = "Bridle: on-chain spending guardrails for an autonomous AI agent's Stellar wallet."
 repository = "https://github.com/Bridle-Stellar/Bridle-Contract"

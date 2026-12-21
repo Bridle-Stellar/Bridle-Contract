@@ -1,5 +1,11 @@
 # Bridle Contract
 
+## Glossary
+See the [GLOSSARY.md](docs/GLOSSARY.md) for definitions of key terms.
+## Your First 10 Minutes with Soroban
+
+If you're new to Soroban and want to see how to approve and block spends, follow this tutorial to get started quickly.
+
 [![CI](https://github.com/Bridle-Stellar/Bridle-Contract/actions/workflows/ci.yml/badge.svg)](https://github.com/Bridle-Stellar/Bridle-Contract/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Testnet](https://img.shields.io/badge/testnet-deployed-brightgreen.svg)](docs/DEPLOYMENTS.md)
@@ -7,7 +13,9 @@
 
 > **Status: testnet only, unaudited.** Don't use it to guard real funds.
 > Read the [threat model](docs/THREAT_MODEL.md) for what it does and
-> doesn't protect against.
+> doesn't protect against, and the
+> [mainnet checklist](docs/MAINNET_CHECKLIST.md) for the open items before
+> any mainnet deployment.
 
 The on-chain policy layer of **Bridle**. Bridle lets a human ("the owner")
 set spending guardrails for an autonomous AI agent's Stellar wallet; this
@@ -34,6 +42,41 @@ This repo is **only** the contract. There's no UI, no relayer/backend
 service, and no token custody here — see [Non-goals](#non-goals) below.
 
 ## Why Bridle
+
+## Spend-Check Flow
+
+```mermaid
+sequenceDiagram
+    participant A as Agent
+    participant R as Relayer
+    participant C as Contract
+    participant T as Token
+
+    A->>R: Request to spend tokens
+    R->>C: Check spend authorization
+    alt Approved
+        C-->>R: Approval
+        R->>T: Transfer tokens
+    else Rejected
+        C-->>R: Rejection
+        R-->>A: Notify rejection
+    end
+```
+### Your First 10 Minutes with Soroban
+
+1. **Install stellar-cli**: Follow the instructions [here](https://developers.stellar.org/docs/tools/cli) to install the Stellar CLI.
+2. **Set up your environment**: Make sure you have Rust and the necessary targets installed as per the [Contributing guidelines](CONTRIBUTING.md).
+3. **Run a test spend**: Use the following command to approve a spend:
+   ```bash
+   stellar-cli spend approve --amount 10 --recipient <recipient_address>
+   ```
+   This command will approve a spend of 10 units to the specified recipient.
+4. **Run a rejected spend**: To see a spend get rejected, use:
+   ```bash
+   stellar-cli spend reject --amount 10 --recipient <recipient_address>
+   ```
+   This command will attempt to reject a spend of 10 units to the specified recipient.
+5. **Check the results**: After running these commands, check the output to see the results of your transactions.
 
 AI agents are starting to pay for things on their own: API calls, data,
 compute, often through pay-per-request protocols like x402. Giving an
@@ -268,6 +311,9 @@ destination without decoding data payloads.
 | `ownership_transfer_cancelled` | **current_owner** | pending_owner | Pending transfer withdrawn. |
 | `ownership_transferred` | **previous_owner** | new_owner | Ownership transfer finalized. |
 
+For a full indexing walkthrough — fetch, filter, decode, and a real
+testnet example — see [docs/EVENTS.md](docs/EVENTS.md).
+
 ## Non-goals
 
 - No UI or dashboard (see [Bridle Frontend](https://github.com/Bridle-Stellar/Bridle-Frontend)).
@@ -396,6 +442,10 @@ docs/
   THREAT_MODEL.md actors, trust boundaries, STRIDE, enforced vs recorded
   AUDIT_READINESS.md scope, invariants, limitations, Audit Bank checklist
   OZ_POLICY_DESIGN.md design notes for an OpenZeppelin smart-account policy
+  DAY_ROLLOVER.md UTC day rollover, the midnight 2× timeline, cap guidance
+  EVENTS.md      event topics/data for indexers, with a decoded testnet example
+  KEY_MANAGEMENT.md  where owner and agent keys live, and how to rotate them
+  MAINNET_CHECKLIST.md  audit, keys, monitoring, TTL keeper, runbook, caps
   DEPLOYMENTS.md  testnet deployments and their transaction hashes
   COSTS.md        measured resource costs and the list limits
   BUILD_VERIFICATION.md  how to check a deployed wasm against this source

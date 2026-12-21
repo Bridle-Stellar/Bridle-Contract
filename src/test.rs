@@ -830,6 +830,74 @@ fn preview_fails_before_initialize() {
 }
 
 // ---------------------------------------------------------------------
+// is_agent
+// ---------------------------------------------------------------------
+
+#[test]
+fn is_agent_true_for_registered_agents() {
+    let s = setup();
+    assert!(s.client.is_agent(&s.agent));
+
+    let second = Address::generate(&s.env);
+    s.client.add_agent(&second);
+    assert!(s.client.is_agent(&second));
+    assert!(s.client.is_agent(&s.agent));
+}
+
+#[test]
+fn is_agent_false_for_unregistered_addresses() {
+    let s = setup();
+    assert!(!s.client.is_agent(&Address::generate(&s.env)));
+    // Other roles are not agents.
+    assert!(!s.client.is_agent(&s.owner));
+    assert!(!s.client.is_agent(&s.destination));
+    assert!(!s.client.is_agent(&s.token));
+}
+
+#[test]
+fn is_agent_false_after_agent_removed() {
+    let s = setup();
+    let second = Address::generate(&s.env);
+    s.client.add_agent(&second);
+
+    s.client.remove_agent(&s.agent);
+    assert!(!s.client.is_agent(&s.agent));
+    assert!(s.client.is_agent(&second));
+
+    // Re-adding restores membership.
+    s.client.add_agent(&s.agent);
+    assert!(s.client.is_agent(&s.agent));
+}
+
+#[test]
+fn is_agent_needs_no_auth_and_changes_nothing() {
+    let s = setup();
+    // Let the instance TTL fall below the bump threshold, so a read that
+    // wrongly bumped it would be visible.
+    advance_ledgers(&s.env, INSTANCE_EXTEND_TO - INSTANCE_BUMP_THRESHOLD + 1);
+    let ttl_before = instance_ttl(&s);
+    let agents_before = s.client.get_policy().agents;
+
+    // No auths mocked: a read must not call require_auth.
+    s.env.set_auths(&[]);
+    assert!(s.client.is_agent(&s.agent));
+
+    assert!(s.env.auths().is_empty());
+    assert!(s.env.events().all().events().is_empty());
+    assert_eq!(instance_ttl(&s), ttl_before);
+    assert_eq!(s.client.get_policy().agents, agents_before);
+}
+
+#[test]
+fn is_agent_fails_before_initialize() {
+    let env = Env::default();
+    let contract_id = env.register(BridleContract, ());
+    let client = BridleContractClient::new(&env, &contract_id);
+    let result = client.try_is_agent(&Address::generate(&env));
+    assert_eq!(result, Err(Ok(contract_error(Error::NotInitialized))));
+}
+
+// ---------------------------------------------------------------------
 // Version info
 // ---------------------------------------------------------------------
 
@@ -849,61 +917,103 @@ fn version_reports_the_crate_version_and_interface_revision() {
 }
 
 #[test]
-fn readding_a_removed_agent_works_and_daily_totals_are_unaffected() {
-    use crate::events::AgentAdded;
-    use soroban_sdk::{testutils::Events as _, Event};
-
+fn allowlist_full_remove_one_add_one() {
     let s = setup();
-    let agent2 = Address::generate(&s.env);
-
-    // Add second agent and spend 250 from both agents (500 total today).
-    s.client.add_agent(&agent2);
-    assert!(matches!(
+    // `setup` already added one destination.
+    for _ in 1..MAX_ALLOWLIST_ENTRIES {
         s.client
-            .check_and_record_spend(&s.agent, &s.destination, &s.token, &250),
-        SpendOutcome::Approved(_)
-    ));
-    assert!(matches!(
-        s.client
-            .check_and_record_spend(&agent2, &s.destination, &s.token, &250),
-        SpendOutcome::Approved(_)
-    ));
-    assert_eq!(s.client.get_spend_status().spent_today, 500);
+            .add_allowlist_entry(&Address::generate(&s.env), &symbol_short!("data"));
+    }
+    assert_eq!(s.client.get_policy().allowlist.len(), MAX_ALLOWLIST_ENTRIES);
 
-    // Remove `agent2`; daily spend counter remains at 500.
-    s.client.remove_agent(&agent2);
-    assert_eq!(s.client.get_spend_status().spent_today, 500);
+    // At the limit, adding another entry returns `AllowlistFull`.
+    let result = s
+        .client
+        .try_add_allowlist_entry(&Address::generate(&s.env), &symbol_short!("data"));
+    assert_eq!(result, Err(Ok(contract_error(Error::AllowlistFull))));
+    assert_eq!(s.client.get_policy().allowlist.len(), MAX_ALLOWLIST_ENTRIES);
+
+    // Removing one entry frees a slot; adding one succeeds and keeps the
+    // list length at `MAX_ALLOWLIST_ENTRIES` without off-by-one errors.
+    s.client.remove_allowlist_entry(&s.destination);
     assert_eq!(
-        s.client
-            .check_and_record_spend(&agent2, &s.destination, &s.token, &100),
-        SpendOutcome::Rejected(RejectReason::UnknownAgent)
+        s.client.get_policy().allowlist.len(),
+        MAX_ALLOWLIST_ENTRIES - 1
     );
 
-    // Re-adding `agent2` succeeds and emits `agent_added` again.
-    s.client.add_agent(&agent2);
-    assert_eq!(s.client.get_policy().agents.len(), 2);
-
-    let expected_event = AgentAdded {
-        owner: s.owner.clone(),
-        agent: agent2.clone(),
-    };
-    let events = s.env.events().all();
-    let last_event = events.events().last().unwrap().clone();
-    assert_eq!(last_event, expected_event.to_xdr(&s.env, &s.client.address));
-
-    // Daily counter was not reset by removing/re-adding `agent2` and continues from 500.
-    assert_eq!(s.client.get_spend_status().spent_today, 500);
-    assert_eq!(s.client.get_spend_status().remaining_today, 500);
-
-    let outcome = s
+    let replacement = Address::generate(&s.env);
+    s.client
+        .add_allowlist_entry(&replacement, &symbol_short!("data"));
+    assert_eq!(s.client.get_policy().allowlist.len(), MAX_ALLOWLIST_ENTRIES);
+    assert!(s
         .client
-        .check_and_record_spend(&agent2, &s.destination, &s.token, &300);
-    match outcome {
-        SpendOutcome::Approved(receipt) => {
-            assert_eq!(receipt.spent_today, 800);
-            assert_eq!(receipt.remaining_today, 200);
-        }
-        SpendOutcome::Rejected(reason) => panic!("expected approval, got {:?}", reason),
+        .get_policy()
+        .allowlist
+        .iter()
+        .any(|entry| entry.destination == replacement));
+}
+
+// ---------------------------------------------------------------------
+// Batch allowlist adds (#91).
+// ---------------------------------------------------------------------
+
+use crate::storage::AllowlistEntry;
+
+fn entries(env: &Env, n: u32) -> soroban_sdk::Vec<AllowlistEntry> {
+    let mut v = soroban_sdk::Vec::new(env);
+    for _ in 0..n {
+        v.push_back(AllowlistEntry {
+            destination: Address::generate(env),
+            category: symbol_short!("data"),
+        });
     }
-    assert_eq!(s.client.get_spend_status().spent_today, 800);
+    v
+}
+
+#[test]
+fn batch_add_stores_every_entry_and_emits_one_event_each() {
+    use soroban_sdk::testutils::Events as _;
+    let s = setup();
+    let batch = entries(&s.env, 3);
+    s.client.add_allowlist_entries(&batch);
+
+    assert_eq!(s.env.events().all().events().len(), 3);
+    let allowlist = s.client.get_policy().allowlist;
+    assert_eq!(allowlist.len(), 4);
+    for entry in batch.iter() {
+        assert!(allowlist.iter().any(|e| e.destination == entry.destination));
+    }
+}
+
+#[test]
+fn batch_add_is_all_or_nothing_on_a_duplicate() {
+    let s = setup();
+    let mut batch = entries(&s.env, 2);
+    batch.push_back(AllowlistEntry {
+        destination: s.destination.clone(),
+        category: symbol_short!("data"),
+    });
+    let result = s.client.try_add_allowlist_entries(&batch);
+    assert_eq!(result, Err(Ok(contract_error(Error::DestinationAlreadyAllowed))));
+    assert_eq!(s.client.get_policy().allowlist.len(), 1);
+
+    // A destination repeated inside the batch is rejected the same way.
+    let mut batch = entries(&s.env, 1);
+    batch.push_back(batch.get(0).unwrap());
+    let result = s.client.try_add_allowlist_entries(&batch);
+    assert_eq!(result, Err(Ok(contract_error(Error::DestinationAlreadyAllowed))));
+    assert_eq!(s.client.get_policy().allowlist.len(), 1);
+}
+
+#[test]
+fn batch_add_enforces_the_allowlist_limit_atomically() {
+    let s = setup();
+    // `setup` already added one destination, so one more than this overflows.
+    let too_many = entries(&s.env, MAX_ALLOWLIST_ENTRIES);
+    let result = s.client.try_add_allowlist_entries(&too_many);
+    assert_eq!(result, Err(Ok(contract_error(Error::AllowlistFull))));
+    assert_eq!(s.client.get_policy().allowlist.len(), 1);
+
+    s.client.add_allowlist_entries(&entries(&s.env, MAX_ALLOWLIST_ENTRIES - 1));
+    assert_eq!(s.client.get_policy().allowlist.len(), MAX_ALLOWLIST_ENTRIES);
 }

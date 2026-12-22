@@ -113,8 +113,8 @@ pub const INTERFACE_VERSION: u32 = 2;
 
 use errors::Error;
 use policy::{
-    day_start, effective_spend_state, PolicySnapshot, RejectReason, SpendOutcome, SpendReceipt,
-    SpendStatus,
+    day_start, effective_spend_state, remaining_budget, PolicySnapshot, RejectReason, SpendOutcome,
+    SpendReceipt, SpendStatus,
 };
 use storage::{AllowlistEntry, PendingOwnership, Policy, SpendState};
 
@@ -312,6 +312,11 @@ impl BridleContract {
     /// the stored counter belongs to a previous day, this reports a
     /// fresh day (spent = 0) without needing anyone to have called
     /// `check_and_record_spend` yet today to "trigger" the reset.
+    ///
+    /// `remaining_today` is never negative: if the owner lowers the
+    /// daily cap below what was already spent today, it is reported as
+    /// `0` until the next UTC day starts. Spends in the meantime are
+    /// rejected with [`RejectReason::ExceedsDailyCap`].
     pub fn get_spend_status(env: Env) -> SpendStatus {
         storage::require_initialized(&env);
         let policy = storage::get_policy(&env);
@@ -320,7 +325,7 @@ impl BridleContract {
         SpendStatus {
             period_start: state.period_start,
             spent_today: state.spent_today,
-            remaining_today: policy.daily_cap - state.spent_today,
+            remaining_today: remaining_budget(policy.daily_cap, state.spent_today),
             daily_cap: policy.daily_cap,
         }
     }
@@ -377,7 +382,8 @@ impl BridleContract {
     /// already recorded today (if today's spend already exceeds the new,
     /// lower cap, further spends today are rejected until the next day
     /// rolls over — this does not retroactively fail anything already
-    /// approved).
+    /// approved). While that is true, [`Self::get_spend_status`] reports
+    /// `remaining_today` as `0`, never a negative value.
     ///
     /// # Panics
     /// - If not called with the owner's authorization.
@@ -699,7 +705,7 @@ fn evaluate_spend(
     let outcome = match (reason, spent_after) {
         (None, Some(spent_today)) => SpendOutcome::Approved(SpendReceipt {
             spent_today,
-            remaining_today: policy.daily_cap - spent_today,
+            remaining_today: remaining_budget(policy.daily_cap, spent_today),
         }),
         (Some(reason), _) => SpendOutcome::Rejected(reason),
         // Unreachable: `spent_after == None` always yields a reason above.

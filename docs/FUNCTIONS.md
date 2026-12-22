@@ -137,7 +137,11 @@ so the two cannot disagree for the same ledger state.
 - **Returns:** `SpendStatus` for the current UTC day. The stored counter
   is rolled over on read, so a counter from a previous day is reported as
   `spent_today = 0` without anyone calling a spend first. `remaining_today`
-  can be negative if the cap was lowered below today's spend.
+  is never negative: if the cap was lowered below today's spend, it is
+  clamped to `0` while `spent_today` keeps the amount already spent.
+  `preview_spend` and `check_and_record_spend` then reject every positive
+  amount with `ExceedsDailyCap` until the next UTC day rolls the counter
+  over, when `remaining_today` equals the current `daily_cap`.
 
 ### `version()`
 

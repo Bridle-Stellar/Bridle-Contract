@@ -116,7 +116,7 @@ Each row assumes the attacker has exactly what the first column says.
 | S8 | **Stale pending ownership transfer** (proposed key leaks later) | Accept ownership. | Proposals expire after 120,960 ledgers (about 7 days) and the owner can cancel. | **Mitigated in v0.2.0.** Window is now at most about 7 days. |
 | S9 | **Front-running or racing `preview_spend`** | Change state between preview and the real spend. | `preview_spend` is advisory. Only `check_and_record_spend` decides. | **No effect on enforcement.** Clients must handle a `Rejected` after an `Approved` preview. |
 | S10 | **Day-boundary double spend** | Spend a full cap just before 00:00 UTC and again just after. | Nothing. It is the documented calendar-day semantics; see [DAY_ROLLOVER.md](DAY_ROLLOVER.md) for the worked timeline and cap guidance. | **Up to 2× `daily_cap` within a few minutes, by design.** A rolling window would remove this but is not implemented ([issue #81](https://github.com/Bridle-Stellar/Bridle-Contract/issues/81)). |
-| S11 | **Lowering the cap below today's spend** | — | `remaining_today` goes negative and further spends today are rejected. | **Fails safe.** |
+| S11 | **Lowering the cap below today's spend** | — | `get_spend_status` clamps `remaining_today` to `0` (it never goes negative); `preview_spend` and `check_and_record_spend` reject every positive amount with `ExceedsDailyCap` until the next UTC day. | **Fails safe.** |
 | S12 | **Arithmetic overflow** (absurd caps near `i128::MAX`) | Make `spent_today + amount` overflow. | `checked_add`; an overflow is rejected as `ExceedsDailyCap`. Release builds also keep `overflow-checks = true`. | **Rejected, not trapped.** |
 
 ## 6. STRIDE summary

@@ -1,0 +1,35 @@
+name: Quarterly dependency review
+description: Review accepted RustSec advisories and dependency changes.
+title: "Quarterly dependency review"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Review the policy and current accepted advisories in DEPENDENCIES.md. Create one review issue each quarter.
+  - type: input
+    id: review_period
+    attributes:
+      label: Review period
+      description: Quarter and year, for example 2027 Q1.
+      placeholder: 2027 Q1
+    validations:
+      required: true
+  - type: textarea
+    id: checks
+    attributes:
+      label: Review checklist
+      value: |
+        - [ ] Run `cargo audit --deny warnings` and record the result.
+        - [ ] Recheck each accepted advisory in DEPENDENCIES.md against current RustSec details and the dependency graph for wasm and test targets.
+        - [ ] Check for compatible fixes or dependency updates, including upstream soroban-sdk changes.
+        - [ ] Confirm every acceptance rationale still applies; remove or revise exceptions that no longer do.
+        - [ ] Record findings and review dates in DEPENDENCIES.md and `.cargo/audit.toml`; open follow-up issues for required upgrades.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Findings and follow-up
+      description: Summarize changed advisories, decisions, links to upstream fixes, and any follow-up issues.
+    validations:
+      required: true

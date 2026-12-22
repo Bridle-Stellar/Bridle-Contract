@@ -90,8 +90,10 @@ From [THREAT_MODEL.md](THREAT_MODEL.md):
 - **Accepted dependency advisories.** `cargo audit --deny warnings` runs
   in CI. 13 RustSec advisories in crates pulled in by soroban-sdk 27.0.6
   are ignored in `.cargo/audit.toml`, each with its reason; the
-  maintainer accepted them on 2026-12-05. None has a semver-compatible
-  fix:
+  maintainer accepted them on 2026-12-05. See [DEPENDENCIES.md](../DEPENDENCIES.md)
+  for the per-advisory rationale and review dates, and use the
+  [quarterly review issue template](../.github/ISSUE_TEMPLATE/dependency_review.yml)
+  to re-evaluate them. None has a semver-compatible fix:
   - `heapless` 0.8.0, 9 "unsound" advisories (RUSTSEC-2026-0574 to 0582).
     The only one that reaches the contract wasm, via
     `stellar-strkey` 0.0.16. strkey uses only `heapless::String` and

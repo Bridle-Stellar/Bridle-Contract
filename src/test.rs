@@ -478,6 +478,75 @@ fn extend_ttl_fails_before_initialize() {
     assert!(client.try_extend_ttl().is_err());
 }
 
+#[test]
+fn extend_ttl_is_idempotent_repeated_calls_leave_state_and_ttl_unchanged() {
+    use soroban_sdk::testutils::Events as _;
+
+    let s = setup();
+
+    // Drop the TTL below the full amount so the first call actually
+    // extends it, then confirm it settles at INSTANCE_EXTEND_TO.
+    advance_ledgers(&s.env, LEDGERS_PER_DAY);
+    s.env.set_auths(&[]);
+    s.client.extend_ttl();
+    assert_eq!(instance_ttl(&s), INSTANCE_EXTEND_TO);
+
+    // Capture a full policy snapshot and spend status after the first call.
+    // We use mock_all_auths only for the reads (get_policy, get_spend_status);
+    // extend_ttl itself needs no auth and must pass with set_auths(&[]).
+    s.env.mock_all_auths();
+    let policy_before = s.client.get_policy();
+    let status_before = s.client.get_spend_status();
+    s.env.set_auths(&[]);
+
+    // Call extend_ttl two more times in a row.
+    for _ in 0..2 {
+        s.env.events().all(); // consume any prior events
+        s.client.extend_ttl();
+
+        // TTL must still be at the full target.
+        assert_eq!(instance_ttl(&s), INSTANCE_EXTEND_TO);
+
+        // No events must have been emitted.
+        assert!(
+            s.env.events().all().events().is_empty(),
+            "extend_ttl must not emit events"
+        );
+
+        // State must be identical to what it was after the first call.
+        s.env.mock_all_auths();
+        let policy_after = s.client.get_policy();
+        let status_after = s.client.get_spend_status();
+        s.env.set_auths(&[]);
+
+        assert_eq!(policy_after.owner, policy_before.owner);
+        assert_eq!(policy_after.agents, policy_before.agents);
+        assert_eq!(policy_after.token, policy_before.token);
+        assert_eq!(policy_after.daily_cap, policy_before.daily_cap);
+        assert_eq!(policy_after.per_call_max, policy_before.per_call_max);
+        assert_eq!(policy_after.kill_switch, policy_before.kill_switch);
+        // AllowlistEntry doesn't derive Debug so we can't assert_eq! the
+        // Vec directly; instead verify length and that every destination
+        // present before is still present after.
+        assert_eq!(
+            policy_after.allowlist.len(),
+            policy_before.allowlist.len(),
+            "allowlist length changed"
+        );
+        for entry in policy_before.allowlist.iter() {
+            assert!(
+                policy_after
+                    .allowlist
+                    .iter()
+                    .any(|e| e.destination == entry.destination),
+                "allowlist entry disappeared after extend_ttl"
+            );
+        }
+        assert_eq!(status_after.spent_today, status_before.spent_today);
+        assert_eq!(status_after.period_start, status_before.period_start);
+    }
+}
+
 // ---------------------------------------------------------------------
 // List bounds
 // ---------------------------------------------------------------------
@@ -871,6 +940,8 @@ fn is_agent_false_after_agent_removed() {
 
 #[test]
 fn is_agent_needs_no_auth_and_changes_nothing() {
+    use soroban_sdk::testutils::Events as _;
+
     let s = setup();
     // Let the instance TTL fall below the bump threshold, so a read that
     // wrongly bumped it would be visible.
@@ -994,14 +1065,20 @@ fn batch_add_is_all_or_nothing_on_a_duplicate() {
         category: symbol_short!("data"),
     });
     let result = s.client.try_add_allowlist_entries(&batch);
-    assert_eq!(result, Err(Ok(contract_error(Error::DestinationAlreadyAllowed))));
+    assert_eq!(
+        result,
+        Err(Ok(contract_error(Error::DestinationAlreadyAllowed)))
+    );
     assert_eq!(s.client.get_policy().allowlist.len(), 1);
 
     // A destination repeated inside the batch is rejected the same way.
     let mut batch = entries(&s.env, 1);
     batch.push_back(batch.get(0).unwrap());
     let result = s.client.try_add_allowlist_entries(&batch);
-    assert_eq!(result, Err(Ok(contract_error(Error::DestinationAlreadyAllowed))));
+    assert_eq!(
+        result,
+        Err(Ok(contract_error(Error::DestinationAlreadyAllowed)))
+    );
     assert_eq!(s.client.get_policy().allowlist.len(), 1);
 }
 
@@ -1014,6 +1091,7 @@ fn batch_add_enforces_the_allowlist_limit_atomically() {
     assert_eq!(result, Err(Ok(contract_error(Error::AllowlistFull))));
     assert_eq!(s.client.get_policy().allowlist.len(), 1);
 
-    s.client.add_allowlist_entries(&entries(&s.env, MAX_ALLOWLIST_ENTRIES - 1));
+    s.client
+        .add_allowlist_entries(&entries(&s.env, MAX_ALLOWLIST_ENTRIES - 1));
     assert_eq!(s.client.get_policy().allowlist.len(), MAX_ALLOWLIST_ENTRIES);
 }

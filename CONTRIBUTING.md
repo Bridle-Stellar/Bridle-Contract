@@ -40,6 +40,13 @@ stellar contract info interface \
 
 Bridle Backend decodes these shapes, so an undocumented change breaks it.
 
+## Storage keys
+
+`DataKey` variants in `src/storage.rs` are append-only. Never rename or
+reorder an existing variant; add new variants at the end. Soroban uses
+these names as persistent ledger keys, so changing them can orphan
+existing on-chain data. A test pins the variant names and order.
+
 ## Picking up an issue
 
 1. Look for issues labelled

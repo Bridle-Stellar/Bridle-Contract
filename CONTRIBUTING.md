@@ -56,6 +56,10 @@ Bridle Backend decodes these shapes, so an undocumented change breaks it.
 For anything that changes contract behavior and isn't already an issue,
 open an issue first. Docs fixes and typos can go straight to a PR.
 
+Maintainers posting wave tasks should follow
+[docs/MAINTAINING_ISSUES.md](docs/MAINTAINING_ISSUES.md): use the Wave
+task template, set a complexity level, and apply the right labels.
+
 ## Branches and commits
 
 - Branch from `main`. Name it `<type>/<short-description>`, e.g.
@@ -80,6 +84,19 @@ open an issue first. Docs fixes and typos can go straight to a PR.
   spend counter.
 - CI must be green. A maintainer reviews every PR; security-sensitive
   changes (auth, ownership, the spend path) need extra review time.
+
+PRs are labelled automatically by the `Labeler` workflow based on the
+files they touch, using the mapping in
+[`.github/labeler.yml`](.github/labeler.yml):
+
+- `docs/**` and `**/*.md` → `docs`
+- `tests/**` and `src/test*.rs` → `testing`
+- `.github/**` → `ci`
+- `src/**` → `rust`
+
+A PR can get more than one label (e.g. a change to `src/test.rs` gets
+both `rust` and `testing`). Maintainers can add or remove labels by hand
+when a PR doesn't fit the mapping.
 
 ## Security issues
 

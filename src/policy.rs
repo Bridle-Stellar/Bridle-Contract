@@ -39,6 +39,17 @@ pub fn effective_spend_state(now: u64, stored: &SpendState) -> SpendState {
     }
 }
 
+/// Remaining daily budget after `spent_today`, clamped at zero. It never
+/// returns a negative value, including when the owner lowers `daily_cap`
+/// below what was already spent today.
+pub fn remaining_budget(daily_cap: i128, spent_today: i128) -> i128 {
+    if spent_today >= daily_cap {
+        0
+    } else {
+        daily_cap - spent_today
+    }
+}
+
 /// Why `check_and_record_spend` declined a request. This is a normal,
 /// expected outcome — not an error — so it's returned as data (and
 /// mirrored into a `spend_rejected` event) rather than raised as a

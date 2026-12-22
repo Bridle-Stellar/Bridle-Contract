@@ -13,6 +13,8 @@
 //!    matches the model's running total after every step, drops to zero
 //!    when (and only when) a new day starts, and `period_start` moves to
 //!    that day.
+//! 6. `remaining_today` is always `max(daily_cap - spent_today, 0)`, so it
+//!    never underflows after the owner lowers the cap below today's spend.
 //!
 //! Plus: `preview_spend` returns the same outcome as the real call.
 //!
@@ -213,6 +215,17 @@ fn run_seed(seed: u64) -> u32 {
             ctx("spent_today drifted from model")
         );
         assert_eq!(status.daily_cap, m.daily_cap, "{}", ctx("daily_cap"));
+        assert_eq!(
+            status.remaining_today,
+            (m.daily_cap - m.day_total).max(0),
+            "{}",
+            ctx("remaining_today underflowed or disagrees with model")
+        );
+        assert!(
+            status.remaining_today >= 0,
+            "{}",
+            ctx("remaining_today is negative")
+        );
     }
 
     // Sanity: the generator actually crosses day boundaries.

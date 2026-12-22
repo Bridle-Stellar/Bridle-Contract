@@ -4,7 +4,7 @@
 
 use soroban_sdk::{
     symbol_short,
-    testutils::{Address as _, Ledger, MockAuth, MockAuthInvoke},
+    testutils::{Address as _, Events, Ledger, MockAuth, MockAuthInvoke},
     Address, Env, IntoVal,
 };
 
@@ -238,6 +238,90 @@ fn owner_can_update_daily_cap() {
     let s = setup();
     s.client.update_daily_cap(&2_000);
     assert_eq!(s.client.get_policy().daily_cap, 2_000);
+}
+
+#[test]
+fn lowering_daily_cap_below_todays_spend_clamps_remaining_to_zero_and_rejects_spends() {
+    let s = setup();
+
+    // Spend 900 of the 1_000 daily cap (three calls at the 300 per-call max).
+    for _ in 0..3 {
+        let outcome = s
+            .client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &300);
+        assert!(matches!(outcome, SpendOutcome::Approved(_)));
+    }
+    assert_eq!(s.client.get_spend_status().spent_today, 900);
+
+    // The owner lowers the cap to 200, below today's 900 already spent.
+    s.client.update_daily_cap(&200);
+
+    // The status view must not underflow: remaining clamps to zero.
+    let status = s.client.get_spend_status();
+    assert_eq!(status.daily_cap, 200);
+    assert_eq!(status.spent_today, 900);
+    assert_eq!(status.remaining_today, 0);
+
+    // Preview and real spend both reject the next spend for the daily cap,
+    // even an amount of 1, without moving the counter.
+    let preview = s
+        .client
+        .preview_spend(&s.agent, &s.destination, &s.token, &1);
+    assert_eq!(
+        preview,
+        SpendOutcome::Rejected(RejectReason::ExceedsDailyCap)
+    );
+    let outcome = s
+        .client
+        .check_and_record_spend(&s.agent, &s.destination, &s.token, &1);
+    assert_eq!(
+        outcome,
+        SpendOutcome::Rejected(RejectReason::ExceedsDailyCap)
+    );
+    let status = s.client.get_spend_status();
+    assert_eq!(status.spent_today, 900);
+    assert_eq!(status.remaining_today, 0);
+
+    // The next UTC day resets the counter and the lower cap applies fresh.
+    s.env.ledger().set_timestamp(11 * DAY);
+    let status = s.client.get_spend_status();
+    assert_eq!(status.spent_today, 0);
+    assert_eq!(status.remaining_today, 200);
+
+    let outcome = s
+        .client
+        .check_and_record_spend(&s.agent, &s.destination, &s.token, &150);
+    match outcome {
+        SpendOutcome::Approved(receipt) => {
+            assert_eq!(receipt.spent_today, 150);
+            assert_eq!(receipt.remaining_today, 50);
+        }
+        SpendOutcome::Rejected(reason) => panic!("expected approval, got {:?}", reason),
+    }
+    assert_eq!(s.client.get_spend_status().remaining_today, 50);
+}
+
+#[test]
+fn lowering_daily_cap_to_todays_spend_clamps_remaining_to_zero() {
+    let s = setup();
+
+    s.client
+        .check_and_record_spend(&s.agent, &s.destination, &s.token, &300);
+    s.client.update_daily_cap(&300);
+
+    let status = s.client.get_spend_status();
+    assert_eq!(status.spent_today, 300);
+    assert_eq!(status.remaining_today, 0);
+    assert_eq!(
+        s.client
+            .preview_spend(&s.agent, &s.destination, &s.token, &1),
+        SpendOutcome::Rejected(RejectReason::ExceedsDailyCap)
+    );
+    assert_eq!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &1),
+        SpendOutcome::Rejected(RejectReason::ExceedsDailyCap)
+    );
 }
 
 #[test]
@@ -994,14 +1078,20 @@ fn batch_add_is_all_or_nothing_on_a_duplicate() {
         category: symbol_short!("data"),
     });
     let result = s.client.try_add_allowlist_entries(&batch);
-    assert_eq!(result, Err(Ok(contract_error(Error::DestinationAlreadyAllowed))));
+    assert_eq!(
+        result,
+        Err(Ok(contract_error(Error::DestinationAlreadyAllowed)))
+    );
     assert_eq!(s.client.get_policy().allowlist.len(), 1);
 
     // A destination repeated inside the batch is rejected the same way.
     let mut batch = entries(&s.env, 1);
     batch.push_back(batch.get(0).unwrap());
     let result = s.client.try_add_allowlist_entries(&batch);
-    assert_eq!(result, Err(Ok(contract_error(Error::DestinationAlreadyAllowed))));
+    assert_eq!(
+        result,
+        Err(Ok(contract_error(Error::DestinationAlreadyAllowed)))
+    );
     assert_eq!(s.client.get_policy().allowlist.len(), 1);
 }
 
@@ -1014,6 +1104,7 @@ fn batch_add_enforces_the_allowlist_limit_atomically() {
     assert_eq!(result, Err(Ok(contract_error(Error::AllowlistFull))));
     assert_eq!(s.client.get_policy().allowlist.len(), 1);
 
-    s.client.add_allowlist_entries(&entries(&s.env, MAX_ALLOWLIST_ENTRIES - 1));
+    s.client
+        .add_allowlist_entries(&entries(&s.env, MAX_ALLOWLIST_ENTRIES - 1));
     assert_eq!(s.client.get_policy().allowlist.len(), MAX_ALLOWLIST_ENTRIES);
 }

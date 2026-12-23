@@ -726,6 +726,9 @@ mod cost_report;
 #[cfg(test)]
 mod test_props;
 
+#[cfg(test)]
+mod test_token_integration;
+
 /// Shared duplicate and size checks for the single and batch allowlist
 /// adds. The duplicate check runs before the size check.
 fn push_allowlist_entry(

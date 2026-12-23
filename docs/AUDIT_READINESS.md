@@ -84,9 +84,12 @@ From [THREAT_MODEL.md](THREAT_MODEL.md):
 - `category` on allowlist entries is stored but not enforced.
 - The wasm hash is reproducible only on the same OS, rustc and
   `CARGO_HOME` ([BUILD_VERIFICATION.md](BUILD_VERIFICATION.md)).
-- No integration tests against a real token contract yet: unit and
-  property tests use the native test host, and the testnet run in
-  [DEPLOYMENTS.md](DEPLOYMENTS.md) was by hand.
+- Integration tests against a real Stellar Asset Contract are now in
+  `src/test_token_integration.rs`. They cover the full approve-then-transfer
+  flow (approved spend followed by `token.transfer` moves balances) and
+  four rejection paths (daily cap, per-call max, unlisted destination, kill
+  switch), each asserting that balances are unchanged. The testnet run in
+  [DEPLOYMENTS.md](DEPLOYMENTS.md) was done by hand.
 - **Accepted dependency advisories.** `cargo audit --deny warnings` runs
   in CI. 13 RustSec advisories in crates pulled in by soroban-sdk 27.0.6
   are ignored in `.cargo/audit.toml`, each with its reason; the
@@ -123,7 +126,7 @@ showed a "last updated" date, so check again before applying:
 | In a priority category, or meets traction criteria (e.g. 10K MAA or $100K TVL/volume) | **Open question.** Bridle is infrastructure-like but has no mainnet usage. |
 | Code in audit scope complete, nearly mainnet-ready, audit needed within 4–6 weeks | Partially. Scope above is stable at v0.2.0; mainnet readiness depends on closing the enforcement gap in the threat model. |
 | Extensive tests, and deployed on testnet | Yes: 42 tests including property tests; testnet deployment in [DEPLOYMENTS.md](DEPLOYMENTS.md) |
-| Integration tests included and executed | **Missing.** See known limitations. |
+| Integration tests included and executed | **Done.** `src/test_token_integration.rs` registers a Stellar Asset Contract, runs the full approve-then-transfer flow, and asserts balances for both the approval and four rejection paths. |
 | Repository well organized and understandable | Yes, see README and `docs/` |
 | Threat model (STRIDE), checked against a data flow diagram | Yes: [THREAT_MODEL.md](THREAT_MODEL.md) has both |
 | Data flow diagram with trust boundaries and data entities | Yes, THREAT_MODEL.md section 3 |
@@ -138,8 +141,9 @@ email or contact `communityfund@stellar.org`; audit questions go to
 ## Before applying, at minimum
 
 1. Establish SCF funding eligibility (hard requirement).
-2. Add integration tests against a real SEP-41 token (or the Stellar
-   Asset Contract) covering the full Backend flow.
+2. ~~Add integration tests against a real SEP-41 token (or the Stellar
+   Asset Contract) covering the full Backend flow.~~ Done in
+   `src/test_token_integration.rs`.
 3. Run one recommended self-service scanner and record findings and the
    remediation plan here.
 4. Decide on the enforcement gap (smart-account policy or not), because it

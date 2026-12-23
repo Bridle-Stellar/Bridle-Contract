@@ -113,8 +113,8 @@ pub const INTERFACE_VERSION: u32 = 2;
 
 use errors::Error;
 use policy::{
-    day_start, effective_spend_state, PolicySnapshot, RejectReason, SpendOutcome, SpendReceipt,
-    SpendStatus,
+    day_start, effective_spend_state, AgentSpendStatus, PolicySnapshot, RejectReason, SpendOutcome,
+    SpendReceipt, SpendStatus,
 };
 use storage::{AllowlistEntry, PendingOwnership, Policy, SpendState};
 
@@ -204,8 +204,11 @@ impl BridleContract {
     /// 4. `token` matches the policy's governed token ([`RejectReason::WrongToken`]).
     /// 5. `destination` is on the allowlist ([`RejectReason::DestinationNotAllowed`]).
     /// 6. `amount` does not exceed the per-call max ([`RejectReason::ExceedsPerCallMax`]).
-    /// 7. `amount` does not push today's cumulative spend over the daily cap
-    ///    ([`RejectReason::ExceedsDailyCap`]).
+    /// 7. If `agent` has a per-agent daily cap set, `amount` does not push
+    ///    that agent's cumulative spend today over its cap
+    ///    ([`RejectReason::ExceedsAgentDailyCap`]).
+    /// 8. `amount` does not push today's cumulative spend over the global
+    ///    daily cap ([`RejectReason::ExceedsDailyCap`]).
     ///
     /// A rejection at any step still completes the transaction
     /// successfully and emits a `spend_rejected` event — see the
@@ -238,6 +241,14 @@ impl BridleContract {
                     &SpendState {
                         period_start: eval.period_start,
                         spent_today: receipt.spent_today,
+                    },
+                );
+                storage::set_agent_spend_state(
+                    &env,
+                    &agent,
+                    &SpendState {
+                        period_start: eval.period_start,
+                        spent_today: eval.agent_spent_today,
                     },
                 );
                 events::spend_approved(&env, &agent, &destination, &token, amount, receipt);
@@ -325,6 +336,30 @@ impl BridleContract {
         }
     }
 
+    /// Current calendar day's cumulative spend and optional per-agent daily
+    /// cap for `agent`. Computed on the fly against the ledger's current
+    /// timestamp, just like [`Self::get_spend_status`].
+    ///
+    /// # Panics
+    /// - If the contract is not initialized ([`Error::NotInitialized`]).
+    /// - If `agent` is not a registered agent ([`Error::AgentNotFound`]).
+    pub fn get_agent_spend_status(env: Env, agent: Address) -> AgentSpendStatus {
+        storage::require_initialized(&env);
+        if !storage::get_agents(&env).contains(&agent) {
+            panic_with_error!(&env, Error::AgentNotFound);
+        }
+        let now = env.ledger().timestamp();
+        let state = effective_spend_state(now, &storage::get_agent_spend_state(&env, &agent));
+        let daily_cap = storage::get_agent_daily_cap(&env, &agent);
+        let remaining_today = daily_cap.map(|cap| cap - state.spent_today);
+        AgentSpendStatus {
+            period_start: state.period_start,
+            spent_today: state.spent_today,
+            daily_cap,
+            remaining_today,
+        }
+    }
+
     /// The crate version this wasm was built from, e.g. `"0.2.0"`. Taken
     /// from `Cargo.toml` at compile time.
     pub fn version(env: Env) -> String {
@@ -392,6 +427,46 @@ impl BridleContract {
         policy.daily_cap = new_cap;
         storage::set_policy(&env, &policy);
         events::daily_cap_updated(&env, new_cap);
+    }
+
+    /// Set or update a per-agent daily spend cap, in the policy's governed
+    /// token's smallest unit. Takes effect immediately, including against
+    /// spends already recorded by `agent` today. The global `daily_cap`
+    /// still applies in addition to this cap.
+    ///
+    /// # Panics
+    /// - If not called with the owner's authorization.
+    /// - If `daily_cap` is not positive ([`Error::NonPositiveAmount`]).
+    /// - If `agent` is not registered ([`Error::AgentNotFound`]).
+    pub fn set_agent_daily_cap(env: Env, agent: Address, daily_cap: i128) {
+        let owner = storage::get_owner(&env);
+        owner.require_auth();
+        storage::bump(&env);
+        require_positive(&env, daily_cap);
+
+        if !storage::get_agents(&env).contains(&agent) {
+            panic_with_error!(&env, Error::AgentNotFound);
+        }
+        storage::set_agent_daily_cap(&env, &agent, daily_cap);
+        events::agent_daily_cap_updated(&env, &agent, daily_cap);
+    }
+
+    /// Remove a per-agent daily spend cap so `agent` is once again governed
+    /// only by the global `daily_cap`.
+    ///
+    /// # Panics
+    /// - If not called with the owner's authorization.
+    /// - If `agent` is not registered ([`Error::AgentNotFound`]).
+    pub fn clear_agent_daily_cap(env: Env, agent: Address) {
+        let owner = storage::get_owner(&env);
+        owner.require_auth();
+        storage::bump(&env);
+
+        if !storage::get_agents(&env).contains(&agent) {
+            panic_with_error!(&env, Error::AgentNotFound);
+        }
+        storage::remove_agent_daily_cap(&env, &agent);
+        events::agent_daily_cap_cleared(&env, &agent);
     }
 
     /// Set a new per-call maximum, in the policy's governed token's
@@ -535,6 +610,8 @@ impl BridleContract {
                 let mut agents = agents;
                 agents.remove(i as u32);
                 storage::set_agents(&env, &agents);
+                storage::remove_agent_daily_cap(&env, &agent);
+                storage::remove_agent_spend_state(&env, &agent);
                 events::agent_removed(&env, &agent);
             }
             None => panic_with_error!(&env, Error::AgentNotFound),
@@ -654,6 +731,8 @@ struct SpendEvaluation {
     /// Start of the UTC day the evaluation was made against (already
     /// rolled over if the stored counter belongs to an earlier day).
     period_start: u64,
+    /// Agent's cumulative spend for today if this request is approved.
+    agent_spent_today: i128,
 }
 
 /// The single implementation of Bridle's spend rules. Pure with respect
@@ -662,7 +741,8 @@ struct SpendEvaluation {
 ///
 /// Checks run in this order and the first failure wins:
 /// `InvalidAmount`, `UnknownAgent`, `KillSwitchActive`, `WrongToken`,
-/// `DestinationNotAllowed`, `ExceedsPerCallMax`, `ExceedsDailyCap`.
+/// `DestinationNotAllowed`, `ExceedsPerCallMax`, `ExceedsAgentDailyCap`,
+/// `ExceedsDailyCap`.
 fn evaluate_spend(
     env: &Env,
     agent: &Address,
@@ -673,10 +753,13 @@ fn evaluate_spend(
     let policy = storage::get_policy(env);
     let now = env.ledger().timestamp();
     let state = effective_spend_state(now, &storage::get_spend_state(env));
+    let agent_state = effective_spend_state(now, &storage::get_agent_spend_state(env, agent));
+    let agent_cap = storage::get_agent_daily_cap(env, agent);
 
     // `None` only if the sum overflows i128, which can only happen with
     // absurd owner-set caps; treat it as over the cap rather than trap.
     let spent_after = state.spent_today.checked_add(amount);
+    let agent_spent_after = agent_state.spent_today.checked_add(amount);
 
     let reason = if amount <= 0 {
         Some(RejectReason::InvalidAmount)
@@ -690,24 +773,29 @@ fn evaluate_spend(
         Some(RejectReason::DestinationNotAllowed)
     } else if amount > policy.per_call_max {
         Some(RejectReason::ExceedsPerCallMax)
+    } else if agent_cap.is_some_and(|cap| agent_spent_after.is_none_or(|s| s > cap)) {
+        Some(RejectReason::ExceedsAgentDailyCap)
     } else if spent_after.is_none_or(|s| s > policy.daily_cap) {
         Some(RejectReason::ExceedsDailyCap)
     } else {
         None
     };
 
-    let outcome = match (reason, spent_after) {
-        (None, Some(spent_today)) => SpendOutcome::Approved(SpendReceipt {
+    let outcome = match (reason, spent_after, agent_spent_after) {
+        (None, Some(spent_today), Some(_)) => SpendOutcome::Approved(SpendReceipt {
             spent_today,
             remaining_today: policy.daily_cap - spent_today,
         }),
-        (Some(reason), _) => SpendOutcome::Rejected(reason),
-        // Unreachable: `spent_after == None` always yields a reason above.
-        (None, None) => SpendOutcome::Rejected(RejectReason::ExceedsDailyCap),
+        (Some(reason), _, _) => SpendOutcome::Rejected(reason),
+        // Unreachable: `spent_after == None` or `agent_spent_after == None`
+        // always yields a reason above.
+        (None, None, _) => SpendOutcome::Rejected(RejectReason::ExceedsDailyCap),
+        (None, _, None) => SpendOutcome::Rejected(RejectReason::ExceedsAgentDailyCap),
     };
     SpendEvaluation {
         outcome,
         period_start: state.period_start,
+        agent_spent_today: agent_spent_after.unwrap_or(agent_state.spent_today),
     }
 }
 

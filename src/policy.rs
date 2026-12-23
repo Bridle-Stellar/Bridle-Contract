@@ -59,6 +59,9 @@ pub enum RejectReason {
     DestinationNotAllowed,
     /// `amount` exceeds the per-call maximum.
     ExceedsPerCallMax,
+    /// `amount` would push today's cumulative spend for this agent over
+    /// its per-agent daily cap.
+    ExceedsAgentDailyCap,
     /// `amount` would push today's cumulative spend over the daily cap.
     ExceedsDailyCap,
 }
@@ -106,4 +109,15 @@ pub struct SpendStatus {
     pub spent_today: i128,
     pub remaining_today: i128,
     pub daily_cap: i128,
+}
+
+/// Public snapshot of a single agent's current spend period and optional
+/// per-agent daily cap.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentSpendStatus {
+    pub period_start: u64,
+    pub spent_today: i128,
+    pub daily_cap: Option<i128>,
+    pub remaining_today: Option<i128>,
 }

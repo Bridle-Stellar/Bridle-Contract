@@ -4,7 +4,7 @@
 
 use soroban_sdk::{
     symbol_short,
-    testutils::{Address as _, Ledger, MockAuth, MockAuthInvoke},
+    testutils::{Address as _, Events as _, Ledger, MockAuth, MockAuthInvoke},
     Address, Env, IntoVal,
 };
 
@@ -994,14 +994,20 @@ fn batch_add_is_all_or_nothing_on_a_duplicate() {
         category: symbol_short!("data"),
     });
     let result = s.client.try_add_allowlist_entries(&batch);
-    assert_eq!(result, Err(Ok(contract_error(Error::DestinationAlreadyAllowed))));
+    assert_eq!(
+        result,
+        Err(Ok(contract_error(Error::DestinationAlreadyAllowed)))
+    );
     assert_eq!(s.client.get_policy().allowlist.len(), 1);
 
     // A destination repeated inside the batch is rejected the same way.
     let mut batch = entries(&s.env, 1);
     batch.push_back(batch.get(0).unwrap());
     let result = s.client.try_add_allowlist_entries(&batch);
-    assert_eq!(result, Err(Ok(contract_error(Error::DestinationAlreadyAllowed))));
+    assert_eq!(
+        result,
+        Err(Ok(contract_error(Error::DestinationAlreadyAllowed)))
+    );
     assert_eq!(s.client.get_policy().allowlist.len(), 1);
 }
 
@@ -1014,6 +1020,227 @@ fn batch_add_enforces_the_allowlist_limit_atomically() {
     assert_eq!(result, Err(Ok(contract_error(Error::AllowlistFull))));
     assert_eq!(s.client.get_policy().allowlist.len(), 1);
 
-    s.client.add_allowlist_entries(&entries(&s.env, MAX_ALLOWLIST_ENTRIES - 1));
+    s.client
+        .add_allowlist_entries(&entries(&s.env, MAX_ALLOWLIST_ENTRIES - 1));
     assert_eq!(s.client.get_policy().allowlist.len(), MAX_ALLOWLIST_ENTRIES);
+}
+
+#[test]
+fn per_agent_daily_cap_enforced_independently_of_global_cap() {
+    let s = setup();
+    let agent_b = Address::generate(&s.env);
+    s.client.add_agent(&agent_b);
+
+    // Global cap is 1_000, per-call max is 300. Cap agent A at 400/day.
+    s.client.set_agent_daily_cap(&s.agent, &400);
+
+    let st_a = s.client.get_agent_spend_status(&s.agent);
+    assert_eq!(st_a.daily_cap, Some(400));
+    assert_eq!(st_a.spent_today, 0);
+    assert_eq!(st_a.remaining_today, Some(400));
+
+    let st_b = s.client.get_agent_spend_status(&agent_b);
+    assert_eq!(st_b.daily_cap, None);
+    assert_eq!(st_b.remaining_today, None);
+
+    // Agent A spends 300 -> approved.
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &300),
+        SpendOutcome::Approved(_)
+    ));
+
+    // Agent A tries 150 -> exceeds its 400 per-agent cap (preview & real).
+    assert_eq!(
+        s.client
+            .preview_spend(&s.agent, &s.destination, &s.token, &150),
+        SpendOutcome::Rejected(RejectReason::ExceedsAgentDailyCap)
+    );
+    assert_eq!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &150),
+        SpendOutcome::Rejected(RejectReason::ExceedsAgentDailyCap)
+    );
+
+    // Agent A spends exact remaining 100 -> approved.
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &100),
+        SpendOutcome::Approved(_)
+    ));
+    let st_a = s.client.get_agent_spend_status(&s.agent);
+    assert_eq!(st_a.spent_today, 400);
+    assert_eq!(st_a.remaining_today, Some(0));
+
+    // Agent B (no per-agent cap) can still spend up to the remaining 600 global cap.
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&agent_b, &s.destination, &s.token, &300),
+        SpendOutcome::Approved(_)
+    ));
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&agent_b, &s.destination, &s.token, &300),
+        SpendOutcome::Approved(_)
+    ));
+    assert_eq!(s.client.get_spend_status().spent_today, 1_000);
+}
+
+#[test]
+fn global_daily_cap_still_applies_with_per_agent_caps() {
+    let s = setup();
+    let agent_b = Address::generate(&s.env);
+    s.client.add_agent(&agent_b);
+
+    // Both agents have per-agent caps of 800, but global cap is 1_000.
+    s.client.set_agent_daily_cap(&s.agent, &800);
+    s.client.set_agent_daily_cap(&agent_b, &800);
+
+    // Agent A spends 600 (2 x 300).
+    for _ in 0..2 {
+        assert!(matches!(
+            s.client
+                .check_and_record_spend(&s.agent, &s.destination, &s.token, &300),
+            SpendOutcome::Approved(_)
+        ));
+    }
+
+    // Agent B spends 300 -> total global is 900.
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&agent_b, &s.destination, &s.token, &300),
+        SpendOutcome::Approved(_)
+    ));
+
+    // Agent B tries 200 -> within B's 800 cap (300 + 200 = 500),
+    // but exceeds global 1_000 cap (900 + 200 = 1_100).
+    assert_eq!(
+        s.client
+            .check_and_record_spend(&agent_b, &s.destination, &s.token, &200),
+        SpendOutcome::Rejected(RejectReason::ExceedsDailyCap)
+    );
+}
+
+#[test]
+fn per_agent_daily_cap_resets_on_new_utc_day() {
+    let s = setup();
+    s.client.set_agent_daily_cap(&s.agent, &300);
+
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &300),
+        SpendOutcome::Approved(_)
+    ));
+    assert_eq!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &1),
+        SpendOutcome::Rejected(RejectReason::ExceedsAgentDailyCap)
+    );
+
+    // Advance to next UTC day.
+    s.env.ledger().set_timestamp(11 * DAY);
+    let st = s.client.get_agent_spend_status(&s.agent);
+    assert_eq!(st.spent_today, 0);
+    assert_eq!(st.remaining_today, Some(300));
+
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &300),
+        SpendOutcome::Approved(_)
+    ));
+}
+
+#[test]
+fn clear_agent_daily_cap_removes_limit() {
+    let s = setup();
+    s.client.set_agent_daily_cap(&s.agent, &200);
+
+    assert_eq!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &250),
+        SpendOutcome::Rejected(RejectReason::ExceedsAgentDailyCap)
+    );
+
+    s.client.clear_agent_daily_cap(&s.agent);
+    assert_eq!(s.client.get_agent_spend_status(&s.agent).daily_cap, None);
+
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &250),
+        SpendOutcome::Approved(_)
+    ));
+}
+
+#[test]
+fn lowering_agent_daily_cap_mid_day_takes_effect_immediately() {
+    let s = setup();
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &300),
+        SpendOutcome::Approved(_)
+    ));
+
+    // Set cap below what agent already spent today.
+    s.client.set_agent_daily_cap(&s.agent, &200);
+    let st = s.client.get_agent_spend_status(&s.agent);
+    assert_eq!(st.spent_today, 300);
+    assert_eq!(st.remaining_today, Some(-100));
+
+    assert_eq!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &1),
+        SpendOutcome::Rejected(RejectReason::ExceedsAgentDailyCap)
+    );
+}
+
+#[test]
+fn removing_agent_clears_its_per_agent_cap_and_spend_state() {
+    let s = setup();
+    let agent_b = Address::generate(&s.env);
+    s.client.add_agent(&agent_b);
+    s.client.set_agent_daily_cap(&agent_b, &200);
+
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&agent_b, &s.destination, &s.token, &200),
+        SpendOutcome::Approved(_)
+    ));
+
+    s.client.remove_agent(&agent_b);
+    s.client.add_agent(&agent_b);
+
+    let st = s.client.get_agent_spend_status(&agent_b);
+    assert_eq!(st.daily_cap, None);
+    assert_eq!(st.spent_today, 0);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #3)")]
+fn set_agent_daily_cap_rejects_non_positive() {
+    let s = setup();
+    s.client.set_agent_daily_cap(&s.agent, &0);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #7)")]
+fn set_agent_daily_cap_rejects_unknown_agent() {
+    let s = setup();
+    let unknown = Address::generate(&s.env);
+    s.client.set_agent_daily_cap(&unknown, &500);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #7)")]
+fn clear_agent_daily_cap_rejects_unknown_agent() {
+    let s = setup();
+    let unknown = Address::generate(&s.env);
+    s.client.clear_agent_daily_cap(&unknown);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #7)")]
+fn get_agent_spend_status_rejects_unknown_agent() {
+    let s = setup();
+    let unknown = Address::generate(&s.env);
+    s.client.get_agent_spend_status(&unknown);
 }

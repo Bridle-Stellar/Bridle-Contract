@@ -36,7 +36,7 @@
 //!   so a contract in daily use is extended about twice a month rather
 //!   than on every spend.
 
-use soroban_sdk::{contracttype, panic_with_error, Address, Env, Symbol, Vec};
+use soroban_sdk::{contracttype, panic_with_error, Address, Env, Map, Symbol, Vec};
 
 use crate::errors::Error;
 
@@ -72,6 +72,12 @@ pub enum DataKey {
     /// Running total for the current calendar day, plus the timestamp of
     /// the day it belongs to.
     SpendState,
+    /// Optional per-agent daily spend caps, keyed by agent `Address`.
+    /// Agents without an entry are governed only by the global `daily_cap`.
+    AgentDailyCaps,
+    /// Per-agent running spend totals for the current calendar day, keyed
+    /// by agent `Address`.
+    AgentSpendStates,
 }
 
 /// A destination the owner has approved, tagged with a category.
@@ -262,4 +268,67 @@ pub fn get_spend_state(env: &Env) -> SpendState {
 
 pub fn set_spend_state(env: &Env, state: &SpendState) {
     env.storage().instance().set(&DataKey::SpendState, state);
+}
+
+pub fn get_agent_daily_caps(env: &Env) -> Map<Address, i128> {
+    env.storage()
+        .instance()
+        .get(&DataKey::AgentDailyCaps)
+        .unwrap_or_else(|| Map::new(env))
+}
+
+pub fn get_agent_daily_cap(env: &Env, agent: &Address) -> Option<i128> {
+    get_agent_daily_caps(env).get(agent.clone())
+}
+
+pub fn set_agent_daily_cap(env: &Env, agent: &Address, cap: i128) {
+    let mut caps = get_agent_daily_caps(env);
+    caps.set(agent.clone(), cap);
+    env.storage()
+        .instance()
+        .set(&DataKey::AgentDailyCaps, &caps);
+}
+
+pub fn remove_agent_daily_cap(env: &Env, agent: &Address) {
+    let mut caps = get_agent_daily_caps(env);
+    if caps.contains_key(agent.clone()) {
+        caps.remove(agent.clone());
+        env.storage()
+            .instance()
+            .set(&DataKey::AgentDailyCaps, &caps);
+    }
+}
+
+pub fn get_agent_spend_states(env: &Env) -> Map<Address, SpendState> {
+    env.storage()
+        .instance()
+        .get(&DataKey::AgentSpendStates)
+        .unwrap_or_else(|| Map::new(env))
+}
+
+pub fn get_agent_spend_state(env: &Env, agent: &Address) -> SpendState {
+    get_agent_spend_states(env)
+        .get(agent.clone())
+        .unwrap_or(SpendState {
+            period_start: 0,
+            spent_today: 0,
+        })
+}
+
+pub fn set_agent_spend_state(env: &Env, agent: &Address, state: &SpendState) {
+    let mut states = get_agent_spend_states(env);
+    states.set(agent.clone(), state.clone());
+    env.storage()
+        .instance()
+        .set(&DataKey::AgentSpendStates, &states);
+}
+
+pub fn remove_agent_spend_state(env: &Env, agent: &Address) {
+    let mut states = get_agent_spend_states(env);
+    if states.contains_key(agent.clone()) {
+        states.remove(agent.clone());
+        env.storage()
+            .instance()
+            .set(&DataKey::AgentSpendStates, &states);
+    }
 }

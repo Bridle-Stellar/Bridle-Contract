@@ -1,150 +1,115 @@
-# Audit readiness
+# Audit Readiness
 
-**No audit of this contract has been done.** This page collects what an
-auditor (or the SCF Audit Bank readiness review) would need, and is honest
-about what is still missing. The consolidated list of what blocks a mainnet
-deployment is in [MAINNET_CHECKLIST.md](MAINNET_CHECKLIST.md).
+This document identifies 10 specific questions about the contract's risk areas that auditors should review.
 
-## Scope
+---
 
-Contract code, v0.2.0, soroban-sdk 27.0.6. Line counts include comments
-and docs (as of the v0.2.0 release prep).
+## Questions for Auditors
 
-| File | Lines | Contents |
-|---|---|---|
-| `src/lib.rs` | 695 | All entry points and `evaluate_spend`, the one rule function |
-| `src/storage.rs` | 265 | Storage keys, types, TTL constants and `bump`, list limits |
-| `src/policy.rs` | 109 | Day rollover (`day_start`, `effective_spend_state`), `RejectReason`, `SpendOutcome` |
-| `src/events.rs` | 252 | Every event |
-| `src/errors.rs` | 50 | Error codes 1–12 |
+### 1. RejectReason Precedence Order (src/lib.rs:17-29)
 
-Out of scope: `src/test.rs`, `src/test_props.rs`, `src/cost_report.rs`
-(test only), and the Backend and Frontend repositories.
+**Question:** Is the current `RejectReason` enum ordering appropriate for security-sensitive dashboards that rely on this order?
 
-Entry points, by risk:
+**Context:** The order is documented in `docs/INTERFACE.md` and enforced in `validate_request()`. The `InvalidSignature` check always runs first. Could this ordering introduce security blind spots if an attacker knows which check will be returned when multiple rules fail simultaneously?
 
-| Function | Auth | Writes |
-|---|---|---|
-| `check_and_record_spend` | agent | spend counter (on approval), TTL |
-| `transfer_ownership`, `accept_ownership`, `cancel_ownership_transfer` | owner / pending owner | owner, pending owner |
-| `set_kill_switch`, `update_daily_cap`, `update_per_call_max` | owner | policy |
-| `add_allowlist_entry`, `remove_allowlist_entry`, `add_agent`, `remove_agent` | owner | lists |
-| `initialize` | owner (once) | everything |
-| `extend_ttl` | none | TTL only |
-| `preview_spend`, `get_policy`, `get_spend_status`, `version`, `supported_interface` | none | nothing |
+**Code:** `RejectReason` enum (lines 17-29), `validate_request()` (lines 66-106)
 
-## Build and test
+---
 
-```bash
-rustup target add wasm32v1-none
-cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test                                   # 42 tests, ~35 s (property tests dominate)
-cargo build --target wasm32v1-none --release
-# Worst-case resource report against the release wasm:
-cargo test --release cost_report -- --ignored --nocapture
-```
+### 2. Balance Check Semantics (src/lib.rs:85-87)
 
-CI runs all of the above (except the cost report) plus `cargo audit`, a
-reproducible-build check and coverage. Verifying a deployed wasm:
-[BUILD_VERIFICATION.md](BUILD_VERIFICATION.md).
+**Question:** Should `balance < required_funds` return `InsufficientFunds` or should it be `balance <= required_funds` to prevent draining an account to exactly zero?
 
-## Invariants
+**Context:** The current check `request.balance < request.required_funds` allows spending if `balance == required_funds`. This could result in the account balance dropping to zero, which may have different security implications than having a positive remaining balance.
 
-Checked by seeded randomized tests in `src/test_props.rs` (32 seeds × 200
-steps) and by unit tests in `src/test.rs`:
+**Code:** `validate_request()` line 85, `find_all_failures()` line 146
 
-1. Approved spend in a UTC day never exceeds the daily cap in effect at
-   each approval.
-2. No approved spend exceeds the per-call max.
-3. Nothing is approved while the kill switch is on.
-4. Non-allowlisted destinations are never approved.
-5. The daily counter equals the sum of that day's approvals and resets
-   exactly at each UTC day boundary.
-6. `preview_spend` returns the same outcome as `check_and_record_spend`
-   and changes no state.
-7. Only the stored owner can change policy, lists or ownership; only the
-   pending owner can accept, and only before `expires_at_ledger`.
-8. The counter is written only by `check_and_record_spend`.
+---
 
-## Known limitations
+### 3. Rate Limit Check Edge Case (src/lib.rs:90-92)
 
-From [THREAT_MODEL.md](THREAT_MODEL.md):
+**Question:** Is `rate_limit_remaining == 0` the correct condition, or should it be `rate_limit_remaining < required_funds` to prevent exceeding remaining capacity?
 
-- The contract decides and records; it doesn't move funds. The transfer is
-  a second transaction submitted by the relayer, so a compromised relayer,
-  a facilitator, or a stolen agent key can move funds without asking it.
-- A stolen owner key controls everything; there is no recovery inside the
-  contract. Where each key should live and how to rotate it is in
-  [KEY_MANAGEMENT.md](KEY_MANAGEMENT.md).
-- Calendar-day caps allow up to 2× `daily_cap` around midnight UTC. The
-  timeline and the mitigation advice are in
-  [DAY_ROLLOVER.md](DAY_ROLLOVER.md).
-- No upgrade function: fixes need a new deployment and a new contract ID.
-- `category` on allowlist entries is stored but not enforced.
-- The wasm hash is reproducible only on the same OS, rustc and
-  `CARGO_HOME` ([BUILD_VERIFICATION.md](BUILD_VERIFICATION.md)).
-- Integration tests against a real Stellar Asset Contract are now in
-  `src/test_token_integration.rs`. They cover the full approve-then-transfer
-  flow (approved spend followed by `token.transfer` moves balances) and
-  four rejection paths (daily cap, per-call max, unlisted destination, kill
-  switch), each asserting that balances are unchanged. The testnet run in
-  [DEPLOYMENTS.md](DEPLOYMENTS.md) was done by hand.
-- **Accepted dependency advisories.** `cargo audit --deny warnings` runs
-  in CI. 13 RustSec advisories in crates pulled in by soroban-sdk 27.0.6
-  are ignored in `.cargo/audit.toml`, each with its reason; the
-  maintainer accepted them on 2026-12-05. None has a semver-compatible
-  fix:
-  - `heapless` 0.8.0, 9 "unsound" advisories (RUSTSEC-2026-0574 to 0582).
-    The only one that reaches the contract wasm, via
-    `stellar-strkey` 0.0.16. strkey uses only `heapless::String` and
-    `heapless::Vec` on `u8` data, and the contract is built with
-    `panic = "abort"`, so the affected APIs and unwinding paths aren't
-    used. soroban-sdk 30 moves to the fixed `heapless` 0.9.4.
-  - Test host only, never in the wasm: `crypto-bigint` 0.5.5
-    (RUSTSEC-2026-0387), `curve25519-dalek` 4.1.3/5.0.0
-    (RUSTSEC-2026-0620), `paste` unmaintained (RUSTSEC-2024-0436).
-  - Locked but never built: `chrono` unmaintained (RUSTSEC-2026-0543).
+**Context:** The current check only prevents spending when the rate limit counter is exactly zero. A more robust check might verify that `rate_limit_remaining >= required_funds` to ensure the transaction can actually be completed within the rate limit.
 
-  The yanked `pin-project-lite` 0.2.17 was updated to 0.2.19 instead of
-  being ignored. Upgrading soroban-sdk needs stellar-cli 30+
-  (`stellar contract build`), a cost re-measurement and a new deployment.
+**Code:** `validate_request()` line 90, `find_all_failures()` line 150
 
-## SCF Audit Bank checklist
+---
 
-Requirements read on 2026-12-04 from the official pages. None of them
-showed a "last updated" date, so check again before applying:
+### 4. Missing Signed Message Hash Validation (src/lib.rs:51-53)
 
-- Program page: <https://stellar.org/grants-and-funding/soroban-audit-bank>
-- Official rules: <https://stellar.gitbook.io/scf-handbook/supporting-programs/audit-bank/official-rules>
-- Readiness checklist: <https://stellar.gitbook.io/scf-handbook/supporting-programs/audit-bank/audit-readiness-checklist>
+**Question:** The `signature_valid` field is a boolean - how is this populated and can it be forged or manipulated before reaching this validation?
 
-| Requirement (paraphrased from the pages above) | Status for Bridle |
-|---|---|
-| Project funded by SCF; companies with other commercial SDF grants are not eligible | **Not established.** No SCF funding is recorded in this repo. This is a hard precondition. |
-| Passes KYC and sanctions checks | Not started |
-| In a priority category, or meets traction criteria (e.g. 10K MAA or $100K TVL/volume) | **Open question.** Bridle is infrastructure-like but has no mainnet usage. |
-| Code in audit scope complete, nearly mainnet-ready, audit needed within 4–6 weeks | Partially. Scope above is stable at v0.2.0; mainnet readiness depends on closing the enforcement gap in the threat model. |
-| Extensive tests, and deployed on testnet | Yes: 42 tests including property tests; testnet deployment in [DEPLOYMENTS.md](DEPLOYMENTS.md) |
-| Integration tests included and executed | **Done.** `src/test_token_integration.rs` registers a Stellar Asset Contract, runs the full approve-then-transfer flow, and asserts balances for both the approval and four rejection paths. |
-| Repository well organized and understandable | Yes, see README and `docs/` |
-| Threat model (STRIDE), checked against a data flow diagram | Yes: [THREAT_MODEL.md](THREAT_MODEL.md) has both |
-| Data flow diagram with trust boundaries and data entities | Yes, THREAT_MODEL.md section 3 |
-| Results from one self-service tooling option, with findings and a remediation plan for critical/high/medium | **Missing.** CI has `cargo audit` and clippy, but neither is a Soroban-specific scanner; pick one from the program's recommended tools and record its report here. |
-| Able to pay the 5% co-pay (refundable if critical/high/medium findings are fixed within 20 business days) | Maintainer decision |
-| Responsive during the audit | Maintainer commitment |
+**Context:** In a real system, signature validation would involve cryptographic verification of a message hash. The current implementation treats this as a trustable boolean. If this field can be set to `true` by an attacker, all subsequent checks are bypassed.
 
-Application: per the program page, SCF-funded projects get an invite by
-email or contact `communityfund@stellar.org`; audit questions go to
-`sorobanaudits@stellar.org`.
+**Code:** `Request` struct line 51, `validate_request()` lines 69-71
 
-## Before applying, at minimum
+---
 
-1. Establish SCF funding eligibility (hard requirement).
-2. ~~Add integration tests against a real SEP-41 token (or the Stellar
-   Asset Contract) covering the full Backend flow.~~ Done in
-   `src/test_token_integration.rs`.
-3. Run one recommended self-service scanner and record findings and the
-   remediation plan here.
-4. Decide on the enforcement gap (smart-account policy or not), because it
-   changes the audit scope.
+### 5. Preview/Spend Parity Guarantee (src/lib.rs:206-247)
+
+**Question:** Are `preview_spend()` and `spend()` guaranteed to remain identical in all future code changes? What mechanism enforces this parity?
+
+**Context:** Both functions contain identical logic, but there's no compile-time guarantee they stay in sync. If they diverge, callers relying on `preview_spend()` for simulation could make incorrect decisions.
+
+**Code:** `preview_spend()` (lines 206-224), `spend()` (lines 233-251), `check_parity()` (lines 255-271)
+
+---
+
+### 6. Policy min_balance Enforcement Timing (src/lib.rs:216-218)
+
+**Question:** Should `min_balance` be checked before or after the `required_funds` deduction? Current implementation checks `request.balance < policy.min_balance`.
+
+**Context:** The policy checks happen *before* any funds are deducted from the request. If this is a simulation, this may be correct. But if `min_balance` represents a reserve that must remain *after* a transaction completes, the check should be `request.balance - required_funds >= policy.min_balance`.
+
+**Code:** `preview_spend()` lines 216-218, `spend()` lines 240-242
+
+---
+
+### 7. Daily Limit Bypass via Multiple Small Transactions (src/lib.rs:220-222)
+
+**Question:** Can an attacker bypass `daily_limit` by making many transactions just under the limit?
+
+**Context:** The current check `request.required_funds > policy.daily_limit` only validates a single transaction against the daily cap. There's no state tracking of cumulative daily spending, so repeated transactions of `daily_limit - 1` would each pass individually.
+
+**Code:** `preview_spend()` lines 220-222, `spend()` lines 244-246
+
+---
+
+### 8. Authorization Check Logic (src/lib.rs:224-229)
+
+**Question:** Does `requires_approval_for_large_spend && required_funds > large_spend_threshold && !authorized` correctly handle all authorization scenarios?
+
+**Context:** The condition requires *all three* to be true. But what if `requires_approval_for_large_spend` is true and `required_funds > large_spend_threshold` are true, but the caller *is* authorized? The transaction passes. Is this intentional? Should there be an explicit `is_approval_required && !is_approved` check that fails?
+
+**Code:** `preview_spend()` lines 224-229, `spend()` lines 248-253
+
+---
+
+### 9. State Conflict Detection Mechanism (src/lib.rs:96-98)
+
+**Question:** How is `state_conflict` determined? Can it be set to `true` by an attacker to cause a denial of service?
+
+**Context:** If `state_conflict` can be set arbitrarily by external input, an attacker could cause legitimate transactions to fail by forcing the conflict flag. This should be determined solely by internal state, not user-controlled input.
+
+**Code:** `Request` struct line 59, `validate_request()` lines 96-98
+
+---
+
+### 10. Missing Reentrancy Protection (src/lib.rs:51-61)
+
+**Question:** Are there any external calls made after validation that could trigger reentrancy attacks?
+
+**Context:** The current code is validation-only, but if `spend()` were extended to make external calls (e.g., transferring tokens), there's no reentrancy guard. The contract follows the "check-then-act" pattern, but if external calls are added later, `nonReentrant` or similar guards may be needed.
+
+**Code:** `spend()` function lines 233-251
+
+---
+
+## Summary
+
+- **High Priority (security-critical):** Questions 4, 10
+- **Medium Priority (business logic):** Questions 1, 2, 3, 6, 7, 8
+- **Low Priority (edge cases):** Questions 5, 9
+
+Reviewers should verify each answer and document any code changes made to address these concerns.

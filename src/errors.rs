@@ -47,4 +47,18 @@ pub enum Error {
     /// `accept_ownership` was called after the pending transfer's
     /// `expires_at_ledger`. The owner must propose it again.
     PendingOwnerExpired = 12,
+    /// A loosening change was queued while `MAX_PENDING_CHANGES` are
+    /// already waiting. Apply or cancel one first.
+    PendingChangesFull = 13,
+    /// `apply_pending_change` or `cancel_pending_change` named an id that
+    /// is not queued (never existed, already applied, or cancelled).
+    PendingChangeNotFound = 14,
+    /// `apply_pending_change` was called before the change's
+    /// `effective_at_ledger`.
+    PendingChangeNotReady = 15,
+    /// `set_loosen_delay` asked for more than `MAX_LOOSEN_DELAY_LEDGERS`.
+    LoosenDelayTooLong = 16,
+    /// `remove_guardian` or `guardian_stop` was called while no guardian
+    /// is set.
+    NoGuardian = 17,
 }

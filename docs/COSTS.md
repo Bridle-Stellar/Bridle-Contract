@@ -10,6 +10,42 @@ caps both lists:
 | `MAX_ALLOWLIST_ENTRIES` | 50 | `AllowlistFull` (#10) |
 | `MAX_AGENTS` | 10 | `AgentLimitReached` (#11) |
 
+## How to read these numbers
+
+Validators meter the work of every call to Bridle. The tables below
+show three of those meters for one call:
+
+- **Instructions**: how much computing the call needs. Even Bridle's
+  worst case uses under 0.5% of what a transaction may use, so computing
+  never stops a spend.
+- **Mem bytes**: how much memory the call uses while it runs, also far
+  below the network limit.
+- **Write bytes**: how much stored data the call saves back to the
+  ledger. Bridle keeps its settings and both lists in one instance entry,
+  and each approved spend saves that entire entry again.
+
+For a user, the meters decide the fee for each call and whether the call
+can run at all. The `fee` column turns them into stroops. It hardly
+changes between rows: a spend costs about the same with 1 allowed
+destination or 50.
+
+The list caps exist because the instance entry has a maximum size. Each
+allowlist entry adds about 108 bytes. At around 600 entries the instance
+entry would pass that maximum, and from then on every write would fail,
+including the kill switch. At 50 destinations and 10 agents, the entry
+stays below 10% of the maximum.
+
+### Glossary
+
+| Term | Meaning |
+|---|---|
+| Instruction | One unit of CPU work, as counted by the Soroban VM. |
+| Mem bytes | Memory a call allocates while it runs. |
+| Write bytes | Bytes of ledger data a call writes back. |
+| Instance entry | The single ledger entry holding the contract's configuration, allowlist and agents. |
+| Stroop | 0.0000001 XLM, the unit Stellar fees are paid in. |
+| Fee | The SDK's estimate of the network fee for the call, in stroops. |
+
 ## How the numbers below were produced
 
 ```bash
@@ -52,6 +88,36 @@ bounded code.
 | 100 | 10 | spend | 2,957,146 | 1,538,928 | 11,452 |
 | 200 | 20 | spend | 5,175,470 | 1,819,408 | 22,252 |
 | 400 | 20 | spend | 9,580,362 | 2,365,408 | 43,052 |
+
+## Regression gate
+
+CI runs the same measurement against a committed baseline and fails when
+the contract gets more expensive. The `cost regression` job in
+`.github/workflows/ci.yml` builds the release wasm and runs:
+
+```bash
+cargo build --target wasm32v1-none --release
+cargo test --release cost_regression -- --ignored --nocapture
+```
+
+`cost_regression` (in `src/cost_report.rs`) reads
+[`cost-baseline.csv`](cost-baseline.csv), measures each row, and fails if
+instructions, memory bytes or write bytes exceed the baseline by more than
+the tolerance. The baseline is a plain CSV, not the tables in this file,
+so nothing is scraped from prose.
+
+- **Tolerance:** `COST_TOLERANCE_PERCENT`, default 5. In CI it comes from
+  the repository variable `COST_TOLERANCE_PERCENT` when one is set. A
+  small tolerance absorbs differences between compiler releases; a larger
+  jump is a real change.
+- **Refreshing the baseline:** after an intended change, run
+  `cargo test --release cost_report -- --ignored --nocapture`, copy the
+  `instructions`, `mem bytes` and `write bytes` columns into
+  `docs/cost-baseline.csv` (one line per row, same order), update the
+  tables above, and say why in the PR. The `fee` column is not part of the
+  gate.
+- **Improvements** pass. Refresh the baseline to lock them in.
+- The initial baseline is the v0.2.0 measurement recorded above.
 
 ## Why 50 and 10
 

@@ -1,0 +1,58 @@
+name: Docs
+
+# Builds the rustdoc API documentation and publishes it to GitHub Pages.
+# Runs only for pushes to main (and by hand from main), never for pull
+# requests. The result is at https://bridle-stellar.github.io/Bridle-Contract/.
+#
+# One-time setup by a repo admin: Settings -> Pages -> Source = "GitHub
+# Actions".
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time; a newer push replaces a queued older one but
+# never cancels a deployment that is already running.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build rustdoc
+    # workflow_dispatch can be started from any branch; only main publishes.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo doc
+        run: cargo doc --no-deps --lib
+      - name: Add a landing page that redirects to the crate docs
+        run: |
+          echo '<meta http-equiv="refresh" content="0; url=bridle_contract/index.html">' > target/doc/index.html
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: target/doc
+
+  deploy:
+    name: deploy to Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

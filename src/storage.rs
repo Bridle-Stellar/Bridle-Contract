@@ -40,6 +40,8 @@ use soroban_sdk::{contracttype, panic_with_error, Address, Env, Map, Symbol, Vec
 
 use crate::errors::Error;
 
+/// Persistent storage key names are part of the on-chain data layout.
+/// Never rename or reorder existing variants; append new keys at the end.
 #[contracttype]
 pub enum DataKey {
     /// The human who controls policy. Set once in `initialize`, changed
@@ -72,12 +74,18 @@ pub enum DataKey {
     /// Running total for the current calendar day, plus the timestamp of
     /// the day it belongs to.
     SpendState,
-    /// Optional per-agent daily spend caps, keyed by agent `Address`.
-    /// Agents without an entry are governed only by the global `daily_cap`.
-    AgentDailyCaps,
-    /// Per-agent running spend totals for the current calendar day, keyed
-    /// by agent `Address`.
-    AgentSpendStates,
+    /// Ledgers a loosening change must wait before it can take effect.
+    /// Absent means 0: loosening applies immediately, which is the
+    /// behaviour of every earlier revision. See [`ChangeKind`].
+    LoosenDelay,
+    /// Loosening changes that are queued but not yet applied
+    /// (`Vec<PendingChange>`). Absent when nothing is queued.
+    PendingChanges,
+    /// The id the next queued change will get. Ids are never reused.
+    NextChangeId,
+    /// The guardian: an address that can only turn the kill switch on.
+    /// Absent when no guardian is set. See `docs/GUARDIAN_DESIGN.md`.
+    Guardian,
 }
 
 /// A destination the owner has approved, tagged with a category.
@@ -234,6 +242,17 @@ pub fn set_agents(env: &Env, agents: &Vec<Address>) {
     env.storage().instance().set(&DataKey::Agents, agents);
 }
 
+pub fn get_paused_agents(env: &Env) -> Vec<Address> {
+    env.storage()
+        .instance()
+        .get(&DataKey::PausedAgents)
+        .unwrap_or_else(|| Vec::new(env))
+}
+
+pub fn set_paused_agents(env: &Env, agents: &Vec<Address>) {
+    env.storage().instance().set(&DataKey::PausedAgents, agents);
+}
+
 pub fn get_policy(env: &Env) -> Policy {
     env.storage()
         .instance()
@@ -270,65 +289,95 @@ pub fn set_spend_state(env: &Env, state: &SpendState) {
     env.storage().instance().set(&DataKey::SpendState, state);
 }
 
-pub fn get_agent_daily_caps(env: &Env) -> Map<Address, i128> {
+/// Longest delay the owner can configure for loosening changes: 30 days
+/// of ledgers. A longer delay would also delay the owner's own legitimate
+/// changes beyond what the instance TTL comfortably covers.
+pub const MAX_LOOSEN_DELAY_LEDGERS: u32 = 30 * LEDGERS_PER_DAY;
+
+/// Maximum number of queued loosening changes. The queue lives in the
+/// instance entry like the allowlist, so it is bounded for the same reason
+/// (see [`MAX_ALLOWLIST_ENTRIES`]).
+pub const MAX_PENDING_CHANGES: u32 = 20;
+
+/// A policy change that makes the guardrails looser and therefore waits
+/// for the loosening delay before it takes effect. Tightening changes
+/// (lowering a cap, removing an agent or a destination, raising the
+/// delay) never use this type: they apply immediately.
+#[contracttype]
+#[derive(Clone)]
+pub enum ChangeKind {
+    /// Raise the daily cap to this value.
+    DailyCap(i128),
+    /// Raise the per-call maximum to this value.
+    PerCallMax(i128),
+    /// Register this agent.
+    AddAgent(Address),
+    /// Approve this destination.
+    AddAllowlistEntry(AllowlistEntry),
+    /// Lower the loosening delay to this value (a shorter delay is itself
+    /// a loosening, so it waits out the current delay).
+    LoosenDelay(u32),
+}
+
+/// A queued loosening change.
+#[contracttype]
+#[derive(Clone)]
+pub struct PendingChange {
+    /// Handle for `apply_pending_change` and `cancel_pending_change`.
+    pub id: u32,
+    pub kind: ChangeKind,
+    /// Ledger sequence at which the change was queued.
+    pub queued_at_ledger: u32,
+    /// First ledger sequence at which `apply_pending_change` succeeds.
+    pub effective_at_ledger: u32,
+}
+
+/// The configured loosening delay in ledgers; 0 when never set.
+pub fn get_loosen_delay(env: &Env) -> u32 {
     env.storage()
         .instance()
-        .get(&DataKey::AgentDailyCaps)
-        .unwrap_or_else(|| Map::new(env))
+        .get(&DataKey::LoosenDelay)
+        .unwrap_or(0)
 }
 
-pub fn get_agent_daily_cap(env: &Env, agent: &Address) -> Option<i128> {
-    get_agent_daily_caps(env).get(agent.clone())
+pub fn set_loosen_delay(env: &Env, delay: u32) {
+    env.storage().instance().set(&DataKey::LoosenDelay, &delay);
 }
 
-pub fn set_agent_daily_cap(env: &Env, agent: &Address, cap: i128) {
-    let mut caps = get_agent_daily_caps(env);
-    caps.set(agent.clone(), cap);
+pub fn get_pending_changes(env: &Env) -> Vec<PendingChange> {
     env.storage()
         .instance()
-        .set(&DataKey::AgentDailyCaps, &caps);
+        .get(&DataKey::PendingChanges)
+        .unwrap_or_else(|| Vec::new(env))
 }
 
-pub fn remove_agent_daily_cap(env: &Env, agent: &Address) {
-    let mut caps = get_agent_daily_caps(env);
-    if caps.contains_key(agent.clone()) {
-        caps.remove(agent.clone());
-        env.storage()
-            .instance()
-            .set(&DataKey::AgentDailyCaps, &caps);
-    }
-}
-
-pub fn get_agent_spend_states(env: &Env) -> Map<Address, SpendState> {
+pub fn set_pending_changes(env: &Env, changes: &Vec<PendingChange>) {
     env.storage()
         .instance()
-        .get(&DataKey::AgentSpendStates)
-        .unwrap_or_else(|| Map::new(env))
+        .set(&DataKey::PendingChanges, changes);
 }
 
-pub fn get_agent_spend_state(env: &Env, agent: &Address) -> SpendState {
-    get_agent_spend_states(env)
-        .get(agent.clone())
-        .unwrap_or(SpendState {
-            period_start: 0,
-            spent_today: 0,
-        })
-}
-
-pub fn set_agent_spend_state(env: &Env, agent: &Address, state: &SpendState) {
-    let mut states = get_agent_spend_states(env);
-    states.set(agent.clone(), state.clone());
+/// Hand out the next change id and advance the counter.
+pub fn next_change_id(env: &Env) -> u32 {
+    let id: u32 = env
+        .storage()
+        .instance()
+        .get(&DataKey::NextChangeId)
+        .unwrap_or(0);
     env.storage()
         .instance()
-        .set(&DataKey::AgentSpendStates, &states);
+        .set(&DataKey::NextChangeId, &id.saturating_add(1));
+    id
 }
 
-pub fn remove_agent_spend_state(env: &Env, agent: &Address) {
-    let mut states = get_agent_spend_states(env);
-    if states.contains_key(agent.clone()) {
-        states.remove(agent.clone());
-        env.storage()
-            .instance()
-            .set(&DataKey::AgentSpendStates, &states);
-    }
+pub fn get_guardian(env: &Env) -> Option<Address> {
+    env.storage().instance().get(&DataKey::Guardian)
+}
+
+pub fn set_guardian(env: &Env, guardian: &Address) {
+    env.storage().instance().set(&DataKey::Guardian, guardian);
+}
+
+pub fn clear_guardian(env: &Env) {
+    env.storage().instance().remove(&DataKey::Guardian);
 }

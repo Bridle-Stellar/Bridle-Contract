@@ -14,7 +14,7 @@
 //! of decoding every event's data section; unmarked fields carry the
 //! rest of the detail.
 
-use soroban_sdk::{contractevent, Address};
+use soroban_sdk::{contractevent, Address, BytesN};
 
 use crate::policy::{RejectReason, SpendReceipt};
 
@@ -45,6 +45,32 @@ pub struct SpendRejected {
     pub token: Address,
     pub amount: i128,
     pub reason: RejectReason,
+}
+
+/// Companion to [`SpendApproved`], emitted only by
+/// `check_and_record_spend_with_ref` when the spend is approved. It carries
+/// the caller's 32-byte reference (for x402, a hash of the paid resource) as
+/// a topic so a receipt can be matched to the resource. `SpendApproved` is
+/// unchanged, so clients that decode it keep working.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SpendReferenced {
+    #[topic]
+    pub agent: Address,
+    #[topic]
+    pub reference: BytesN<32>,
+    pub destination: Address,
+    pub token: Address,
+    pub amount: i128,
+}
+
+/// The owner paused or resumed a single agent.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentPauseChanged {
+    #[topic]
+    pub agent: Address,
+    pub paused: bool,
 }
 
 /// The owner changed the daily spend cap.
@@ -207,6 +233,32 @@ pub fn spend_approved(
         amount,
         spent_today: receipt.spent_today,
         remaining_today: receipt.remaining_today,
+    }
+    .publish(env);
+}
+
+pub fn spend_referenced(
+    env: &soroban_sdk::Env,
+    agent: &Address,
+    reference: &BytesN<32>,
+    destination: &Address,
+    token: &Address,
+    amount: i128,
+) {
+    SpendReferenced {
+        agent: agent.clone(),
+        reference: reference.clone(),
+        destination: destination.clone(),
+        token: token.clone(),
+        amount,
+    }
+    .publish(env);
+}
+
+pub fn agent_pause_changed(env: &soroban_sdk::Env, agent: &Address, paused: bool) {
+    AgentPauseChanged {
+        agent: agent.clone(),
+        paused,
     }
     .publish(env);
 }

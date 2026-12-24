@@ -101,7 +101,9 @@ These are how soroban-sdk maps the Rust types in this contract onto
 |---|---|---|
 | `initialize` | `owner: Address, agent: Address, token: Address, daily_cap: i128, per_call_max: i128` | `()` |
 | `check_and_record_spend` | `agent: Address, destination: Address, token: Address, amount: i128` | `SpendOutcome` |
+| `check_and_record_spend_with_ref` | `agent: Address, destination: Address, token: Address, amount: i128, reference: BytesN<32>` | `SpendOutcome` |
 | `preview_spend` | `agent: Address, destination: Address, token: Address, amount: i128` | `SpendOutcome` |
+| `set_agent_paused` | `agent: Address, paused: bool` | `()` |
 | `get_policy` | none | `PolicySnapshot` |
 | `is_agent` | `address: Address` | `bool` |
 | `get_spend_status` | none | `SpendStatus` |
@@ -229,6 +231,7 @@ different; see the doc comment on that function in `src/lib.rs`.
 | `DestinationNotAllowed` | `destination` is not on the allowlist. |
 | `ExceedsPerCallMax` | `amount > per_call_max`. |
 | `ExceedsDailyCap` | `spent_today + amount > daily_cap`. |
+| `AgentPaused` | The owner paused this agent with `set_agent_paused`. Evaluated right after `UnknownAgent`. |
 
 ### `PolicySnapshot` (from `get_policy`)
 

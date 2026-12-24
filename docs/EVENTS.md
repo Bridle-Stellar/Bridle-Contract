@@ -37,6 +37,8 @@ output, and addresses are `G…` (account) or `C…` (contract).
 |---|---|---|---|
 | `spend_approved` | `agent: Address`, `destination: Address` | `amount: i128`, `remaining_today: i128`, `spent_today: i128`, `token: Address` | `check_and_record_spend` on approval |
 | `spend_rejected` | `agent: Address`, `destination: Address` | `amount: i128`, `reason: RejectReason`, `token: Address` | `check_and_record_spend` on any policy rejection |
+| `spend_referenced` | `agent: Address`, `reference: BytesN<32>` | `amount: i128`, `destination: Address`, `token: Address` | `check_and_record_spend_with_ref` on approval, after `spend_approved` |
+| `agent_pause_changed` | `agent: Address` | `paused: bool` | `set_agent_paused` (only when the state changes) |
 | `daily_cap_updated` | none | `new_cap: i128` | `update_daily_cap` |
 | `per_call_max_updated` | none | `new_max: i128` | `update_per_call_max` |
 | `kill_switch_toggled` | none | `active: bool` | `set_kill_switch` |

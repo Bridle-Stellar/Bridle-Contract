@@ -38,6 +38,8 @@ Two conventions used below:
 | `remove_allowlist_entry` | stored owner | `Owner`, `Allowlist` | `Allowlist` | `allowlist_entry_removed` | 2, 5 |
 | `add_agent` | stored owner | `Owner`, `Agents` | `Agents` | `agent_added` | 2, 6, 11 |
 | `remove_agent` | stored owner | `Owner`, `Agents` | `Agents` | `agent_removed` | 2, 7, 8 |
+| `check_and_record_spend_with_ref` | `agent` argument | `Policy`, `Agents`, `PausedAgents`, `Allowlist`, `SpendState` | `SpendState` (approved only) | `spend_approved` then `spend_referenced`, or `spend_rejected` | 2 |
+| `set_agent_paused` | stored owner | `Owner`, `Agents`, `PausedAgents` | `PausedAgents` | `agent_pause_changed` | 2, 7 |
 | `set_kill_switch` | stored owner | `Owner`, `Policy` | `Policy` | `kill_switch_toggled` | 2 |
 | `set_guardian` | stored owner | `Owner` | `Guardian` | `guardian_set` | 2 |
 | `remove_guardian` | stored owner | `Owner`, `Guardian` | `Guardian` (removed) | `guardian_removed` | 2, 17 |

@@ -240,6 +240,17 @@ pub fn set_agents(env: &Env, agents: &Vec<Address>) {
     env.storage().instance().set(&DataKey::Agents, agents);
 }
 
+pub fn get_paused_agents(env: &Env) -> Vec<Address> {
+    env.storage()
+        .instance()
+        .get(&DataKey::PausedAgents)
+        .unwrap_or_else(|| Vec::new(env))
+}
+
+pub fn set_paused_agents(env: &Env, agents: &Vec<Address>) {
+    env.storage().instance().set(&DataKey::PausedAgents, agents);
+}
+
 pub fn get_policy(env: &Env) -> Policy {
     env.storage()
         .instance()

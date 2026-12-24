@@ -4,48 +4,25 @@
 
 | Code | Name | Functions Raising It | Cause | Fix |
 |------|------|----------------------|-------|-----|
-| 1    | AlreadyInitialized | `initialize` | `initialize` was called on a contract that already has an owner. | Ensure the contract is not already initialized before calling `initialize`. |
-| 2    | NotInitialized | Various | A read or write happened before `initialize` ran. | Call `initialize` before any read or write operations. |
-| 3    | NonPositiveAmount | Various | A cap, max, or amount argument was zero or negative. | Ensure all amounts are positive before calling the function. |
-| 4    | DestinationAlreadyAllowed | `add_allowlist_entry` | `add_allowlist_entry` was called with a destination already present. | Check if the destination is already allowed before adding. |
-| 5    | ... | ... | ... | ... |
-| 12   | ... | ... | ... | ... |
-## RejectReason Examples
+| 1  | `AlreadyInitialized`        | `initialize`                                           | `initialize` was called on a contract that already has an owner. | Deploy a fresh contract instance instead. |
+| 2  | `NotInitialized`            | any call before `initialize`                           | A read or write arrived before `initialize` ran. | Call `initialize` first. |
+| 3  | `NonPositiveAmount`         | `initialize`, `update_daily_cap`, `update_per_call_max` | A cap, max, or amount argument was zero or negative. | Pass a value ≥ 1. |
+| 4  | `DestinationAlreadyAllowed` | `add_allowlist_entry`, `add_allowlist_entries`         | The destination address is already on the allowlist. | Skip the duplicate or call `remove_allowlist_entry` first. |
+| 5  | `DestinationNotFound`       | `remove_allowlist_entry`                               | The destination address is not on the allowlist. | Verify the address before removing. |
+| 6  | `AgentAlreadyRegistered`    | `add_agent`                                            | The agent address is already in the registered agent set. | Skip the duplicate. |
+| 7  | `AgentNotFound`             | `remove_agent`                                         | The agent address is not in the registered agent set. | Verify the address before removing. |
+| 8  | `CannotRemoveLastAgent`     | `remove_agent`                                         | Removing this agent would leave the contract with no agents at all. | Add a replacement agent first. |
+| 9  | `NoPendingOwner`            | `accept_ownership`, `cancel_ownership_transfer`        | No pending ownership transfer exists. | Nothing to do — the previous proposal was already accepted, cancelled, or never created. |
+| 10 | `AllowlistFull`             | `add_allowlist_entry`, `add_allowlist_entries`         | The allowlist already contains `MAX_ALLOWLIST_ENTRIES` (50) entries. | Remove an existing entry first. |
+| 11 | `AgentLimitReached`         | `add_agent`                                            | The agent set already contains `MAX_AGENTS` (10) addresses. | Remove an existing agent first. |
+| 12 | `PendingOwnerExpired`       | `accept_ownership`                                     | The pending owner did not call `accept_ownership` before `expires_at_ledger`. | The current owner must call `transfer_ownership` again to issue a new proposal. |
 
-### 1. Insufficient Funds
-**Policy:** The agent must have enough balance to cover the requested spend.
-**Request:** Spend 100 units.
-**Outcome:** Rejected if balance < 100.
+These are hard failures — the transaction fails, nothing is recorded, no event is emitted.
+They surface as `Error(Contract, #N)`.
 
-### 2. Daily Cap Exceeded
-**Policy:** The agent's daily spend cap must not be exceeded.
-**Request:** Spend 200 units when daily cap is 150.
-**Outcome:** Rejected.
-
-### 3. Not Allowed
-**Policy:** The agent is not allowed to make this spend.
-**Request:** Spend 50 units when agent is blacklisted.
-**Outcome:** Rejected.
-
-### 4. Invalid Request
-**Policy:** The request must be valid and well-formed.
-**Request:** Spend -10 units.
-**Outcome:** Rejected due to invalid amount.
-
-### 5. Not Active
-**Policy:** The agent must be active to make a spend.
-**Request:** Spend 30 units when agent is inactive.
-**Outcome:** Rejected.
-
-### 6. Policy Violation
-**Policy:** The spend must comply with all policies.
-**Request:** Spend 100 units when policy prohibits it.
-**Outcome:** Rejected.
-
-### 7. Other Reasons
-**Policy:** Any other custom policy reasons.
-**Request:** Spend 50 units under a custom policy.
-**Outcome:** Rejected if custom policy fails.
+A missing `require_auth` signature is also a hard failure, raised by the Soroban host's
+auth framework as an `InvalidAction` host error, not by one of the codes above.
+Don't match on it by contract code.
 
 This is the exact wire format of everything the contract returns and emits,
 for anyone decoding it off-chain (Bridle Backend, indexers, dashboards).
@@ -53,7 +30,6 @@ It's taken from two sources, not written from memory:
 
 1. **The contract spec embedded in the built wasm**, which is what every
    Soroban SDK and the CLI use to encode and decode calls:
-
    ```bash
    cargo build --target wasm32v1-none --release
    stellar contract info interface \
@@ -169,13 +145,11 @@ struct SpendReceipt { remaining_today: i128, spent_today: i128 }
 [`d1b87880…f04d`](https://stellar.expert/explorer/testnet/tx/d1b87880c1f4998c82ce9616442d874261a1ea769bca33603adb43893e2df04d):
 
 CLI output:
-
 ```json
 {"Approved":{"remaining_today":"9500000000","spent_today":"500000000"}}
 ```
 
 ScVal:
-
 ```json
 {"vec": [
   {"symbol": "Approved"},
@@ -192,13 +166,11 @@ The reason is itself a unit-variant enum, so it's a one-element vec
 nested inside the outer vec:
 
 CLI output:
-
 ```json
 {"Rejected":"ExceedsPerCallMax"}
 ```
 
 ScVal:
-
 ```json
 {"vec": [
   {"symbol": "Rejected"},
@@ -244,13 +216,11 @@ Read from the testnet contract with `simulateTransaction` after the
 deployment run:
 
 CLI output:
-
 ```json
 {"agents":["GCPV6J54IAAW7YKYF23KOEVGIHXEU5UH4LRCB3KTPECGXLPCDWGXLL5M"],"allowlist":[{"category":"compute","destination":"GD57XJTA237YNXWO6N3PAJKLZPIDKV77OJK7OCCFHVOZAOC6WQJ5OMDP"}],"daily_cap":"10000000000","kill_switch":false,"owner":"GD4IDHGFDQAOSFCXLXAK5FDNI5GHKLDZJEEC6Z7O5J5IMP3G5ATJ6OX4","per_call_max":"3000000000","token":"CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"}
 ```
 
 ScVal:
-
 ```json
 {"map": [
   {"key": {"symbol": "agents"}, "val": {"vec": [
@@ -284,7 +254,6 @@ stateDiagram-v2
     state "No pending proposal" as NoProposal
     state "Pending (accept up to expires_at_ledger)" as Pending
     state "Transfer complete" as Transferred
-
     [*] --> NoProposal: initialize
     NoProposal --> Pending: transfer_ownership<br/>current owner
     Pending --> Pending: transfer_ownership<br/>current owner replaces it, clock restarts
@@ -322,13 +291,11 @@ struct SpendStatus {
 ```
 
 CLI output:
-
 ```json
 {"daily_cap":"10000000000","period_start":1791417600,"remaining_today":"9500000000","spent_today":"500000000"}
 ```
 
 ScVal:
-
 ```json
 {"map": [
   {"key": {"symbol": "daily_cap"},       "val": {"i128": "10000000000"}},
@@ -372,7 +339,6 @@ by one of the contract codes above. Don't match on it by contract code.
 ## Events
 
 Every event is a `#[contractevent]` with the spec's `data_format: map`:
-
 - **topics** = `[Symbol(<event name>), <each #[topic] field, in declaration order>]`
 - **data** = `ScMap` of every non-topic field, keyed by `Symbol(field name)`
   and **sorted by key**
@@ -402,7 +368,6 @@ All from the deployment in [DEPLOYMENTS.md](DEPLOYMENTS.md), fetched with
 `getEvents`.
 
 **`spend_approved`** (ledger 5089637):
-
 ```json
 "topic": [
   {"symbol": "spend_approved"},
@@ -419,7 +384,6 @@ All from the deployment in [DEPLOYMENTS.md](DEPLOYMENTS.md), fetched with
 
 The same event as base64 XDR, which is what `getEvents` returns when you
 don't ask for JSON:
-
 ```text
 topic[0] AAAADwAAAA5zcGVuZF9hcHByb3ZlZAAA
 topic[1] AAAAEgAAAAAAAAAAn18nvEABb+FYLranEqZB7kp2h+LiIO1TeQRrreIdjXU=
@@ -429,7 +393,6 @@ value    AAAAEQAAAAEAAAAEAAAADwAAAAZhbW91bnQAAAAAAAoAAAAAAAAAAAAAAAAdzWUAAAAADwA
 
 **`spend_rejected`** (ledger 5089639). Note that `reason` is the enum
 encoding, a one-element vec, not a bare symbol:
-
 ```json
 "topic": [
   {"symbol": "spend_rejected"},
@@ -444,14 +407,12 @@ encoding, a one-element vec, not a bare symbol:
 ```
 
 **`kill_switch_toggled`** (ledger 5089641):
-
 ```json
 "topic": [{"symbol": "kill_switch_toggled"}],
 "value": {"map": [{"key": {"symbol": "active"}, "val": {"bool": true}}]}
 ```
 
 **`allowlist_entry_added`** (ledger 5089635):
-
 ```json
 "topic": [
   {"symbol": "allowlist_entry_added"},
@@ -462,7 +423,6 @@ encoding, a one-element vec, not a bare symbol:
 
 **`ownership_transfer_proposed`** (v0.2.0 contract, ledger 6074308). Note
 the new `expires_at_ledger` (`u32`), which sorts before `pending_owner`:
-
 ```json
 "topic": [
   {"symbol": "ownership_transfer_proposed"},
@@ -475,7 +435,6 @@ the new `expires_at_ledger` (`u32`), which sorts before `pending_owner`:
 ```
 
 **`ownership_transfer_cancelled`** (v0.2.0 contract, ledger 6074309):
-
 ```json
 "topic": [
   {"symbol": "ownership_transfer_cancelled"},
@@ -497,9 +456,81 @@ To get every spend decision for one agent without decoding data payloads,
 filter on topics `["spend_approved" | "spend_rejected", <agent>, *]`. With
 Soroban RPC `getEvents`, the topic filter for approved spends by agent
 `G…` is:
-
 ```json
 {"type": "contract",
  "contractIds": ["<CONTRACT_ID>"],
  "topics": [["AAAADwAAAA5zcGVuZF9hcHByb3ZlZAAA", "<agent address ScVal, base64>", "*"]]}
 ```
+
+## TypeScript bindings
+
+Frontend developers should use the generated TypeScript client instead of
+encoding `ScVal` by hand. The bindings are generated from the spec embedded
+in the wasm and produce a typed `Client` class with one method per contract
+function and one TypeScript type per `#[contracttype]`.
+
+### Generating
+
+Prerequisites: stellar-cli v22+ and Node.js 18+.
+
+```bash
+# 1. Build the wasm
+cargo build --target wasm32v1-none --release
+
+# 2. Generate the bindings package
+stellar contract bindings typescript \
+  --wasm target/wasm32v1-none/release/bridle_contract.wasm \
+  --contract-id <DEPLOYED_CONTRACT_ID> \
+  --output-dir bindings \
+  --overwrite
+```
+
+Replace `<DEPLOYED_CONTRACT_ID>` with the `C…` address from
+[DEPLOYMENTS.md](DEPLOYMENTS.md). For a local compile-only check with no
+on-chain interaction, any structurally valid contract address works.
+
+### Verifying the output compiles
+
+```bash
+cd bindings
+npm install
+npx tsc --noEmit   # exits 0 on success
+```
+
+`bindings/tsconfig.json` (committed) is pre-configured for the generated
+output. CI runs these three steps automatically in the `bindings` job on
+every PR (see `.github/workflows/ci.yml`).
+
+### What is generated and what is committed
+
+| Path | Committed? | Notes |
+|------|-----------|-------|
+| `bindings/tsconfig.json` | **Yes** | TypeScript compiler config — source of truth for compile settings. |
+| `bindings/.gitignore` | **Yes** | Excludes the generated output listed below. |
+| `bindings/src/` | No | Generated TypeScript source. Regenerate from wasm. |
+| `bindings/package.json` | No | Generated npm package manifest. |
+| `bindings/package-lock.json` | No | Generated lockfile. |
+| `bindings/node_modules/` | No | Installed dependencies. |
+
+The wasm spec is the source of truth. Generated files are excluded from
+version control so they cannot silently diverge from the deployed contract.
+
+### Generated types
+
+`stellar contract bindings typescript` derives one TypeScript type for
+every `#[contracttype]` exported from the contract spec. For v0.2.0 these
+are:
+
+| Rust type | TypeScript type | Kind |
+|---|---|---|
+| `SpendOutcome` | `SpendOutcome` | discriminated union (`{ tag: "Approved", values: [SpendReceipt] } \| { tag: "Rejected", values: [RejectReason] }`) |
+| `SpendReceipt` | `SpendReceipt` | object |
+| `RejectReason` | `RejectReason` | string union (`"KillSwitchActive" \| "UnknownAgent" \| ...`) |
+| `PolicySnapshot` | `PolicySnapshot` | object |
+| `AllowlistEntry` | `AllowlistEntry` | object |
+| `SpendStatus` | `SpendStatus` | object |
+| `Error` | `BridleContractError` | enum of numeric error codes |
+
+`i128` maps to `i128` from `@stellar/stellar-sdk` (a `BigInt`-backed
+class). `Address` maps to `string`. `Symbol` maps to `string`. `bool` maps
+to `boolean`. `u32`/`u64` map to `number` and `bigint` respectively.

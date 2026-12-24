@@ -103,6 +103,14 @@ pub struct PolicySnapshot {
     pub per_call_max: i128,
     pub kill_switch: bool,
     pub allowlist: soroban_sdk::Vec<crate::storage::AllowlistEntry>,
+    /// Ledgers a loosening change waits before it can be applied; 0 means
+    /// loosening applies immediately.
+    pub loosen_delay_ledgers: u32,
+    /// Loosening changes that are queued and not yet applied.
+    pub pending_changes: soroban_sdk::Vec<crate::storage::PendingChange>,
+    /// The address that can stop spending but never loosen anything, if
+    /// one is set.
+    pub guardian: Option<Address>,
 }
 
 /// Public snapshot of the current spend period, for dashboards.

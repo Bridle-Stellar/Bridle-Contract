@@ -106,7 +106,7 @@ These are how soroban-sdk maps the Rust types in this contract onto
 | `is_agent` | `address: Address` | `bool` |
 | `get_spend_status` | none | `SpendStatus` |
 | `version` | none | `String` (e.g. `"0.2.0"`) |
-| `supported_interface` | none | `u32` (`2` for v0.2.0) |
+| `supported_interface` | none | `u32` (`3` for the loosening-delay revision, `2` for v0.2.0) |
 | `update_daily_cap` | `new_cap: i128` | `()` |
 | `update_per_call_max` | `new_max: i128` | `()` |
 | `add_allowlist_entry` | `destination: Address, category: Symbol` | `()` |
@@ -115,6 +115,12 @@ These are how soroban-sdk maps the Rust types in this contract onto
 | `add_agent` | `agent: Address` | `()` |
 | `remove_agent` | `agent: Address` | `()` |
 | `set_kill_switch` | `active: bool` | `()` |
+| `set_guardian` | `guardian: Address` | `()` |
+| `remove_guardian` | none | `()` |
+| `guardian_stop` | none | `()` |
+| `set_loosen_delay` | `new_delay: u32` | `()` |
+| `apply_pending_change` | `id: u32` | `()` |
+| `cancel_pending_change` | `id: u32` | `()` |
 | `transfer_ownership` | `new_owner: Address` | `()` |
 | `cancel_ownership_transfer` | none | `()` |
 | `accept_ownership` | none | `()` |
@@ -231,13 +237,35 @@ struct PolicySnapshot {
   agents:       Vec<Address>
   allowlist:    Vec<AllowlistEntry>
   daily_cap:    i128
+  guardian:     Option<Address>
   kill_switch:  bool
+  loosen_delay_ledgers: u32
   owner:        Address
+  pending_changes: Vec<PendingChange>
   per_call_max: i128
   token:        Address
 }
 struct AllowlistEntry { category: Symbol, destination: Address }
+struct PendingChange {
+  effective_at_ledger: u32
+  id:                  u32
+  kind:                ChangeKind
+  queued_at_ledger:    u32
+}
+enum ChangeKind {
+  DailyCap(i128)
+  PerCallMax(i128)
+  AddAgent(Address)
+  AddAllowlistEntry(AllowlistEntry)
+  LoosenDelay(u32)
+}
 ```
+
+`loosen_delay_ledgers`, `pending_changes` and `guardian` are new in
+interface revision 3 (see [Loosening delay](#loosening-delay) and
+[GUARDIAN_DESIGN.md](GUARDIAN_DESIGN.md)). `guardian` is `ScVal::Void` when
+no guardian is set and an `Address` otherwise. The testnet examples below
+were read before that revision and do not show the new fields.
 
 `category` is reserved, not enforced in v0.x. The contract stores and
 returns it, but no rule reads it.
@@ -276,6 +304,46 @@ is no read function for it; watch the `ownership_transfer_proposed` and
 up to and including ledger `expires_at_ledger` (7 days of ledgers,
 120,960, after it was made). After that `accept_ownership` fails with
 `PendingOwnerExpired` and the owner has to propose again.
+
+## Loosening delay
+
+A stolen owner key can otherwise raise a cap or approve a new destination
+instantly. With `set_loosen_delay(n)` the owner makes every change that
+**loosens** the guardrails wait `n` ledgers (`n` = 0, the default, turns
+the delay off and keeps the revision 2 behaviour).
+
+| Change | Loosening (queued, waits `n` ledgers) | Tightening (immediate) |
+|---|---|---|
+| `update_daily_cap` | new cap above the current cap | new cap at or below it |
+| `update_per_call_max` | new max above the current max | new max at or below it |
+| `add_allowlist_entry`, `add_allowlist_entries` | always | n/a |
+| `add_agent` | always | n/a |
+| `set_loosen_delay` | new delay below the current delay | new delay at or above it |
+| `remove_allowlist_entry`, `remove_agent`, `set_kill_switch` | n/a | always |
+
+Lifecycle of a queued change:
+
+1. The owner's call returns normally but publishes `change_queued(id,
+   effective_at_ledger)` instead of the usual event, and the change shows
+   up in `get_policy().pending_changes`. Argument checks (duplicate
+   destination, full lists, non-positive amounts) still run at queue time.
+2. From ledger `effective_at_ledger` on, **anyone** can call
+   `apply_pending_change(id)`. It needs no signature, because the owner
+   authorized the change when queuing it. The change then takes effect and
+   publishes its usual event (`daily_cap_updated`, `agent_added`, ...)
+   plus `change_applied(id)`. Before that ledger the call fails with
+   `PendingChangeNotReady`.
+3. The owner can call `cancel_pending_change(id)` at any time before it is
+   applied, which publishes `change_cancelled(id)`.
+
+Tightening a setting also cancels queued loosening of the same setting
+(lowering the cap cancels queued cap raises; removing a destination or an
+agent cancels its queued addition), publishing `change_cancelled` for
+each, so an old queued change cannot undo a newer tightening.
+
+At most 20 changes (`MAX_PENDING_CHANGES`) can be queued, and the delay
+is capped at 30 days of ledgers (`MAX_LOOSEN_DELAY_LEDGERS` = 518,400).
+Pending changes keep their original ids; ids are never reused.
 
 ## Ownership transfer lifecycle
 
@@ -357,6 +425,11 @@ surface as `Error(Contract, #N)`.
 | 10 | `AllowlistFull` | `add_allowlist_entry` / `add_allowlist_entries` when 50 destinations are already allowlisted |
 | 11 | `AgentLimitReached` | `add_agent` when 10 agents are already registered |
 | 12 | `PendingOwnerExpired` | `accept_ownership` after the proposal's `expires_at_ledger` |
+| 13 | `PendingChangesFull` | any loosening call that needs to queue a change while 20 are already queued |
+| 14 | `PendingChangeNotFound` | `apply_pending_change`, `cancel_pending_change` |
+| 15 | `PendingChangeNotReady` | `apply_pending_change` before `effective_at_ledger` |
+| 16 | `LoosenDelayTooLong` | `set_loosen_delay` above 518,400 ledgers |
+| 17 | `NoGuardian` | `remove_guardian`, `guardian_stop` when no guardian is set |
 
 The limits are `MAX_ALLOWLIST_ENTRIES = 50` and `MAX_AGENTS = 10` in
 `src/storage.rs`. Why they are set there, with measurements, is in
@@ -387,6 +460,13 @@ Every event is a `#[contractevent]` with the spec's `data_format: map`:
 | `ownership_transfer_proposed` | `current_owner: Address` | `expires_at_ledger: u32`, `pending_owner: Address` (`expires_at_ledger` new in v0.2.0) |
 | `ownership_transfer_cancelled` | `current_owner: Address` | `pending_owner: Address` (new in v0.2.0) |
 | `ownership_transferred` | `previous_owner: Address` | `new_owner: Address` |
+| `change_queued` | `id: u32` | `effective_at_ledger: u32` (new in revision 3) |
+| `change_applied` | `id: u32` | none (empty map) (new in revision 3) |
+| `change_cancelled` | `id: u32` | none (empty map) (new in revision 3) |
+| `loosen_delay_updated` | none | `new_delay: u32` (new in revision 3) |
+| `guardian_set` | `guardian: Address` | none (empty map) (new in revision 3) |
+| `guardian_removed` | `guardian: Address` | none (empty map) (new in revision 3) |
+| `guardian_stopped` | `guardian: Address` | none (empty map) (new in revision 3). `kill_switch_toggled(true)` is published as well. |
 
 Events with no data fields still carry a data value: an empty `ScMap`,
 not `Void` (checked against the soroban-sdk 27 test host for

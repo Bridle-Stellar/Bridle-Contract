@@ -27,6 +27,7 @@ document; see [section 4](#4-what-is-enforced-vs-what-is-recorded).
 | **Facilitator** (if Bridle is used with a literal x402 flow) | The agent's signed payment payload | Settle the payment. It never asks this contract anything. |
 | **Merchant** (allowlisted destination) | Its own address | Nothing. It receives funds. |
 | **Attacker** | Any of the above keys, or none | — |
+| **Guardian** (optional) | Guardian key | Stop spending, nothing else. `guardian_stop` can only turn the kill switch on; see [GUARDIAN_DESIGN.md](GUARDIAN_DESIGN.md). |
 | **Keeper** (anyone) | Any funded account | Nothing. `extend_ttl` needs no auth and changes no policy. |
 
 Assets, most valuable first:
@@ -124,6 +125,8 @@ Each row assumes the attacker has exactly what the first column says.
 | S10 | **Day-boundary double spend** | Spend a full cap just before 00:00 UTC and again just after. | Nothing. It is the documented calendar-day semantics; see [DAY_ROLLOVER.md](DAY_ROLLOVER.md) for the worked timeline and cap guidance. | **Up to 2× `daily_cap` within a few minutes, by design.** A rolling window would remove this but is not implemented ([issue #81](https://github.com/Bridle-Stellar/Bridle-Contract/issues/81)). |
 | S11 | **Lowering the cap below today's spend** | — | `remaining_today` goes negative and further spends today are rejected. | **Fails safe.** |
 | S12 | **Arithmetic overflow** (absurd caps near `i128::MAX`) | Make `spent_today + amount` overflow. | `checked_add`; an overflow is rejected as `ExceedsDailyCap`. Release builds also keep `overflow-checks = true`. | **Rejected, not trapped.** |
+| S13 | **Owner key stolen, loosening delay set** | Call `update_daily_cap`, `update_per_call_max`, `add_allowlist_entry` or `add_agent` to open the budget, or `set_loosen_delay(0)` to remove the delay. | Each of these is queued and waits `loosen_delay_ledgers`; `change_queued` is published immediately. Lowering the delay is itself queued behind the current delay. Anyone holding the legitimate owner key (or a key it was rotated to) can `cancel_pending_change` or tighten. | **The attacker gains nothing for the length of the delay, and the legitimate owner has that long to react.** If the attacker also controls the legitimate owner's recovery path, nothing changes (S3). The delay is off by default (`0`), so a deployment must set it. |
+| S14 | **Stolen guardian key** | Call `guardian_stop` and stop the agent. Nothing else: the guardian cannot turn the kill switch off, change a rule, or touch the guardian role. | Only the stored guardian's signature works; the function writes `kill_switch = true` and nothing else. | **Denial of service only, no funds at risk.** The owner resumes with `set_kill_switch(false)` and removes the key with `remove_guardian`. See [GUARDIAN_DESIGN.md](GUARDIAN_DESIGN.md). |
 
 ## 6. STRIDE summary
 
@@ -140,7 +143,8 @@ Each row assumes the attacker has exactly what the first column says.
 
 - Payments that never call it: direct transfers signed by the agent key,
   x402 facilitator settlement, a relayer that skips or ignores the check.
-- A stolen owner key.
+- A stolen owner key, beyond what the loosening delay buys (S13). The
+  kill switch can still be turned off, and ownership transferred, at once.
 - Bugs in the Backend or Frontend, in soroban-sdk, in the Soroban host or
   in the token contract.
 - Merchants that take payment and don't deliver.

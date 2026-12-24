@@ -980,7 +980,7 @@ fn version_reports_the_crate_version_and_interface_revision() {
         client.version(),
         soroban_sdk::String::from_str(&env, env!("CARGO_PKG_VERSION"))
     );
-    assert_eq!(client.supported_interface(), 2);
+    assert_eq!(client.supported_interface(), 3);
     assert_eq!(client.supported_interface(), crate::INTERFACE_VERSION);
 }
 

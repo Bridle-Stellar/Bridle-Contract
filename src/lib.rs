@@ -113,14 +113,14 @@ mod storage;
 use soroban_sdk::{contract, contractimpl, panic_with_error, Address, Env, String, Symbol, Vec};
 
 /// Interface revision reported by `supported_interface`. See its docs.
-pub const INTERFACE_VERSION: u32 = 2;
+pub const INTERFACE_VERSION: u32 = 3;
 
 use errors::Error;
 use policy::{
     day_start, effective_spend_state, PolicySnapshot, RejectReason, SpendOutcome, SpendReceipt,
     SpendStatus,
 };
-use storage::{AllowlistEntry, PendingOwnership, Policy, SpendState};
+use storage::{AllowlistEntry, ChangeKind, PendingChange, PendingOwnership, Policy, SpendState};
 
 #[contract]
 pub struct BridleContract;
@@ -294,6 +294,9 @@ impl BridleContract {
             per_call_max: policy.per_call_max,
             kill_switch: policy.kill_switch,
             allowlist: storage::get_allowlist(&env),
+            loosen_delay_ledgers: storage::get_loosen_delay(&env),
+            pending_changes: storage::get_pending_changes(&env),
+            guardian: storage::get_guardian(&env),
         }
     }
 
@@ -392,6 +395,13 @@ impl BridleContract {
         require_positive(&env, new_cap);
 
         let mut policy = storage::get_policy(&env);
+        if new_cap > policy.daily_cap && storage::get_loosen_delay(&env) > 0 {
+            queue_change(&env, ChangeKind::DailyCap(new_cap));
+            return;
+        }
+        if new_cap < policy.daily_cap {
+            drop_pending(&env, |kind| matches!(kind, ChangeKind::DailyCap(_)));
+        }
         policy.daily_cap = new_cap;
         storage::set_policy(&env, &policy);
         events::daily_cap_updated(&env, new_cap);
@@ -410,6 +420,13 @@ impl BridleContract {
         require_positive(&env, new_max);
 
         let mut policy = storage::get_policy(&env);
+        if new_max > policy.per_call_max && storage::get_loosen_delay(&env) > 0 {
+            queue_change(&env, ChangeKind::PerCallMax(new_max));
+            return;
+        }
+        if new_max < policy.per_call_max {
+            drop_pending(&env, |kind| matches!(kind, ChangeKind::PerCallMax(_)));
+        }
         policy.per_call_max = new_max;
         storage::set_policy(&env, &policy);
         events::per_call_max_updated(&env, new_max);
@@ -429,10 +446,19 @@ impl BridleContract {
         owner.require_auth();
         storage::bump(&env);
 
-        let mut allowlist = storage::get_allowlist(&env);
-        push_allowlist_entry(&env, &mut allowlist, &destination, &category);
-        storage::set_allowlist(&env, &allowlist);
-        events::allowlist_entry_added(&env, &destination, &category);
+        let entry = AllowlistEntry {
+            destination,
+            category,
+        };
+        if storage::get_loosen_delay(&env) > 0 {
+            // Validate now so a change that could never apply is rejected
+            // up front instead of sitting in the queue.
+            let mut probe = storage::get_allowlist(&env);
+            push_allowlist_entry(&env, &mut probe, &entry.destination, &entry.category);
+            queue_change(&env, ChangeKind::AddAllowlistEntry(entry));
+            return;
+        }
+        add_allowlist_now(&env, &entry);
     }
 
     /// Approve several destinations in one transaction. Each entry is
@@ -453,6 +479,14 @@ impl BridleContract {
         owner.require_auth();
         storage::bump(&env);
 
+        if storage::get_loosen_delay(&env) > 0 {
+            let mut probe = storage::get_allowlist(&env);
+            for entry in entries.iter() {
+                push_allowlist_entry(&env, &mut probe, &entry.destination, &entry.category);
+                queue_change(&env, ChangeKind::AddAllowlistEntry(entry));
+            }
+            return;
+        }
         let mut allowlist = storage::get_allowlist(&env);
         for entry in entries.iter() {
             push_allowlist_entry(&env, &mut allowlist, &entry.destination, &entry.category);
@@ -482,6 +516,9 @@ impl BridleContract {
                 allowlist.remove(i as u32);
                 storage::set_allowlist(&env, &allowlist);
                 events::allowlist_entry_removed(&env, &destination);
+                drop_pending(&env, |kind| {
+                    matches!(kind, ChangeKind::AddAllowlistEntry(e) if e.destination == destination)
+                });
             }
             None => panic_with_error!(&env, Error::DestinationNotFound),
         }
@@ -499,16 +536,13 @@ impl BridleContract {
         owner.require_auth();
         storage::bump(&env);
 
-        let mut agents = storage::get_agents(&env);
-        if agents.contains(&agent) {
-            panic_with_error!(&env, Error::AgentAlreadyRegistered);
+        if storage::get_loosen_delay(&env) > 0 {
+            let mut probe = storage::get_agents(&env);
+            push_agent(&env, &mut probe, &agent);
+            queue_change(&env, ChangeKind::AddAgent(agent));
+            return;
         }
-        if agents.len() >= storage::MAX_AGENTS {
-            panic_with_error!(&env, Error::AgentLimitReached);
-        }
-        agents.push_back(agent.clone());
-        storage::set_agents(&env, &agents);
-        events::agent_added(&env, &agent);
+        add_agent_now(&env, &agent);
     }
 
     /// Deregister an agent address; it immediately loses the ability to
@@ -539,6 +573,7 @@ impl BridleContract {
                 agents.remove(i as u32);
                 storage::set_agents(&env, &agents);
                 events::agent_removed(&env, &agent);
+                drop_pending(&env, |kind| matches!(kind, ChangeKind::AddAgent(a) if *a == agent));
             }
             None => panic_with_error!(&env, Error::AgentNotFound),
         }

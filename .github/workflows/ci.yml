@@ -48,7 +48,7 @@ jobs:
             | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload wasm
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bridle_contract.wasm
           path: target/wasm32v1-none/release/bridle_contract.wasm
@@ -195,7 +195,7 @@ jobs:
           cargo llvm-cov report --html
           cargo llvm-cov report --json --summary-only --output-path coverage-summary.json
       - name: Upload HTML report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: coverage-html
           path: target/llvm-cov/html

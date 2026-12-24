@@ -1,0 +1,30 @@
+# Configuration for `typos` (https://github.com/crate-ci/typos), run by the
+# "typos" CI job over docs, source comments and the rest of the repo.
+#
+# typos only flags *known misspellings*, so ordinary technical words are not
+# a problem. Add a word below only when typos flags something that is
+# correct here, and say why.
+#
+# Run locally with:  cargo install typos-cli --locked && typos
+
+[default]
+# Things that look like words but are identifiers or encodings:
+extend-ignore-re = [
+    # Stellar addresses (G... accounts, C... contracts): 56 base32 characters.
+    '\b[GC][A-Z2-7]{55}\b',
+    # Long base64 and hex blobs: XDR in INTERFACE.md and EVENTS.md, hashes.
+    '[A-Za-z0-9+/=]{40,}',
+]
+
+[default.extend-words]
+# "stroop" is the smallest unit of XLM (1 XLM = 10,000,000 stroops).
+stroop = "stroop"
+stroops = "stroops"
+
+[files]
+extend-exclude = [
+    # Generated; contains checksums.
+    "Cargo.lock",
+    # Real transaction and event captures decoded from testnet.
+    "*.xdr",
+]

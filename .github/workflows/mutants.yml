@@ -1,0 +1,92 @@
+name: Mutation testing
+
+# Nightly cargo-mutants run on the policy logic. Mutation testing changes
+# the code in small ways (flip a comparison, return a default) and checks
+# that some test fails; a "missed" mutant is a change no test noticed.
+#
+# Scheduled only: it never runs on pull requests and so never blocks them.
+# Missed mutants are summarized in one tracking issue, updated each night.
+
+on:
+  schedule:
+    - cron: "17 3 * * *" # 03:17 UTC every night
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write # to create or update the tracking issue
+
+env:
+  CARGO_TERM_COLOR: always
+  TRACKING_ISSUE_TITLE: "Mutation testing: missed mutants"
+
+jobs:
+  mutants:
+    name: cargo mutants (src/policy.rs, src/lib.rs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+
+      - name: Run cargo mutants
+        run: |
+          status=0
+          cargo mutants --file src/policy.rs --file src/lib.rs --no-shuffle || status=$?
+          # cargo-mutants exit codes: 0 all caught, 2 some missed, 3 some
+          # timed out, 1 usage error, 4 the unmutated tests already fail.
+          # Missed and timed-out mutants are findings, not job failures.
+          echo "cargo mutants exit status: $status"
+          case "$status" in
+            0|2|3) exit 0 ;;
+            *) exit "$status" ;;
+          esac
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-report
+          path: mutants.out
+          if-no-files-found: warn
+
+      - name: Summarize missed mutants in the tracking issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          missed=mutants.out/missed.txt
+          [ -f "$missed" ] || { echo "No report to summarize."; exit 0; }
+          count=$(grep -c . "$missed" || true)
+          number=$(gh issue list --state open --search "in:title \"$TRACKING_ISSUE_TITLE\"" \
+            --json number,title --jq "map(select(.title == \"$TRACKING_ISSUE_TITLE\")) | .[0].number // empty")
+          {
+            echo "Nightly \`cargo mutants\` run on \`src/policy.rs\` and \`src/lib.rs\`: **$count missed mutant(s)**."
+            echo
+            echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (full report in the \`mutants-report\` artifact)."
+            echo
+            if [ "$count" -gt 0 ]; then
+              echo "A missed mutant is a code change that no test caught. Add or tighten a test so it fails."
+              echo
+              echo '```text'
+              head -n 100 "$missed"
+              [ "$count" -le 100 ] || echo "... and $((count - 100)) more, see the artifact"
+              echo '```'
+            else
+              echo "Every mutant was caught."
+            fi
+            echo
+            echo "_This issue is updated by .github/workflows/mutants.yml. Close it when the list is empty._"
+          } > body.md
+          if [ -n "$number" ]; then
+            gh issue edit "$number" --body-file body.md
+            echo "Updated issue #$number"
+          elif [ "$count" -gt 0 ]; then
+            gh issue create --title "$TRACKING_ISSUE_TITLE" --body-file body.md
+          else
+            echo "Nothing missed and no open tracking issue."
+          fi

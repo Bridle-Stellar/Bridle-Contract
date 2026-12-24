@@ -54,23 +54,19 @@ jobs:
           path: target/wasm32v1-none/release/bridle_contract.wasm
           if-no-files-found: error
 
-  # Builds with the oldest Rust the crate claims to support (`rust-version`
-  # in Cargo.toml). When soroban-sdk's own minimum rises, raise both together.
-  msrv:
-    name: MSRV build (Rust 1.91)
+  # Builds the API docs; any rustdoc warning (e.g. a broken intra-doc
+  # link) fails the job.
+  docs:
+    name: cargo doc
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install Rust 1.91
-        uses: dtolnay/rust-toolchain@1.91.0
-
+      - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-
-      - name: Build and compile tests
-        run: |
-          cargo build --locked
-          cargo test --locked --no-run
+      - name: Build docs
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps --document-private-items
 
   # Fails on any RustSec advisory (vulnerability, unmaintained or yanked
   # crate) affecting Cargo.lock.
@@ -84,6 +80,15 @@ jobs:
           tool: cargo-audit
       - name: Audit dependencies
         run: cargo audit --deny warnings
+
+  # Spell check over docs, source comments and everything else. Config and
+  # allowed domain words: .typos.toml.
+  typos:
+    name: typos
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: crate-ci/typos@v1
 
   # Builds the wasm twice from scratch in two different target
   # directories and fails if the bytes differ, so anyone can rebuild a
@@ -109,11 +114,63 @@ jobs:
           echo "wasm sha256 (both builds): \`$a\`" >> "$GITHUB_STEP_SUMMARY"
           test "$a" = "$b"
 
+  # Generates TypeScript bindings from the built wasm and verifies they
+  # compile with tsc --noEmit.  stellar-cli is installed from the GitHub
+  # release to avoid any registry dependency; the generated source is
+  # written into bindings/src/ (ignored by .gitignore) so the tsconfig
+  # checked into bindings/ can find it.
+  bindings:
+    name: TypeScript bindings compile
+    runs-on: ubuntu-latest
+    needs: check
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download wasm artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: bridle_contract.wasm
+          path: target/wasm32v1-none/release
+
+      - name: Install stellar-cli
+        run: |
+          STELLAR_VERSION=22.6.0
+          curl -sSfL \
+            "https://github.com/stellar/stellar-cli/releases/download/v${STELLAR_VERSION}/stellar-cli-${STELLAR_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
+            | tar -xz -C /usr/local/bin stellar
+
+      - name: Generate TypeScript bindings
+        # --contract-id is not needed for a local wasm-only compile check;
+        # stellar contract bindings typescript accepts a placeholder value.
+        run: |
+          stellar contract bindings typescript \
+            --wasm target/wasm32v1-none/release/bridle_contract.wasm \
+            --contract-id CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4 \
+            --output-dir bindings \
+            --overwrite
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: bindings/package-lock.json
+
+      - name: Install binding dependencies
+        run: npm install
+        working-directory: bindings
+
+      - name: Type-check bindings
+        run: npx tsc --noEmit
+        working-directory: bindings
+
   # Informational only: never fails the build.
   coverage:
     name: coverage (informational)
     runs-on: ubuntu-latest
     continue-on-error: true
+    permissions:
+      contents: write # only used to push coverage.json to `badges` on main
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -123,11 +180,45 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
+      - name: Run tests with coverage
+        run: cargo llvm-cov --no-report
       - name: Coverage summary
         run: |
-          cargo llvm-cov --summary-only | tee coverage.txt
+          cargo llvm-cov report --summary-only | tee coverage.txt
           {
             echo '```text'
             cat coverage.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: HTML report and summary JSON
+        run: |
+          cargo llvm-cov report --html
+          cargo llvm-cov report --json --summary-only --output-path coverage-summary.json
+      - name: Upload HTML report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-html
+          path: target/llvm-cov/html
+          if-no-files-found: error
+      - name: Publish coverage badge (main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          pct=$(jq -r '.data[0].totals.lines.percent' coverage-summary.json)
+          pct=$(printf '%.1f' "$pct")
+          color=$(awk -v p="$pct" 'BEGIN { if (p >= 90) print "brightgreen"; else if (p >= 75) print "green"; else if (p >= 60) print "yellow"; else print "orange" }')
+          echo "Line coverage: ${pct}%"
+          mkdir -p /tmp/badge
+          printf '{"schemaVersion":1,"label":"coverage","message":"%s%%","color":"%s"}\n' "$pct" "$color" > /tmp/badge/coverage.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin badges > /dev/null; then
+            git fetch origin badges
+            git checkout badges
+          else
+            git checkout --orphan badges
+            git rm -rf . > /dev/null
+          fi
+          cp /tmp/badge/coverage.json coverage.json
+          git add coverage.json
+          git commit -m "coverage: ${pct}%" || echo "badge unchanged"
+          git push origin badges

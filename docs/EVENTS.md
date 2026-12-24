@@ -31,14 +31,14 @@ page and [INTERFACE.md](INTERFACE.md). `i128` values are decimal **strings**
 in JSON (e.g. `"500000000"`), `u64`/`u32` are numbers in the CLI's decoded
 output, and addresses are `G…` (account) or `C…` (contract).
 
-## All 12 events
+## All 19 events
 
 | Event (topic 0) | Further topics, in order | Data map keys (sorted) | Emitted by |
 |---|---|---|---|
 | `spend_approved` | `agent: Address`, `destination: Address` | `amount: i128`, `remaining_today: i128`, `spent_today: i128`, `token: Address` | `check_and_record_spend` on approval |
 | `spend_rejected` | `agent: Address`, `destination: Address` | `amount: i128`, `reason: RejectReason`, `token: Address` | `check_and_record_spend` on any policy rejection |
-| `daily_rollover` | none | `previous_period_start: u64`, `previous_total: i128` | `check_and_record_spend`, on the first approved spend of a new UTC day (never `preview_spend`) |
-| `min_spend_gap_updated` | none | `ledgers: u32` | `set_min_spend_gap` |
+| `spend_referenced` | `agent: Address`, `reference: BytesN<32>` | `amount: i128`, `destination: Address`, `token: Address` | `check_and_record_spend_with_ref` on approval, after `spend_approved` |
+| `agent_pause_changed` | `agent: Address` | `paused: bool` | `set_agent_paused` (only when the state changes) |
 | `daily_cap_updated` | none | `new_cap: i128` | `update_daily_cap` |
 | `per_call_max_updated` | none | `new_max: i128` | `update_per_call_max` |
 | `kill_switch_toggled` | none | `active: bool` | `set_kill_switch` |
@@ -49,6 +49,13 @@ output, and addresses are `G…` (account) or `C…` (contract).
 | `ownership_transfer_proposed` | `current_owner: Address` | `expires_at_ledger: u32`, `pending_owner: Address` | `transfer_ownership` |
 | `ownership_transfer_cancelled` | `current_owner: Address` | `pending_owner: Address` | `cancel_ownership_transfer` |
 | `ownership_transferred` | `previous_owner: Address` | `new_owner: Address` | `accept_ownership` |
+| `change_queued` | `id: u32` | `effective_at_ledger: u32` | any loosening call while a loosening delay is set |
+| `change_applied` | `id: u32` | none (empty map) | `apply_pending_change` |
+| `change_cancelled` | `id: u32` | none (empty map) | `cancel_pending_change`, or a tightening call that makes a queued change obsolete |
+| `loosen_delay_updated` | none | `new_delay: u32` | `set_loosen_delay`, `apply_pending_change` |
+| `guardian_set` | `guardian: Address` | none (empty map) | `set_guardian` |
+| `guardian_removed` | `guardian: Address` | none (empty map) | `remove_guardian` |
+| `guardian_stopped` | `guardian: Address` | none (empty map) | `guardian_stop` (together with `kill_switch_toggled(true)`) |
 
 Events with no data fields still carry an **empty `ScMap`** as their value,
 not `Void` — check for an empty map, not for a missing value.

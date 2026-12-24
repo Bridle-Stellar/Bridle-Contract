@@ -6,7 +6,9 @@ PRs get reviewed fastest.
 
 ## Setup
 
-You need Rust (stable, 1.84 or newer) and the `wasm32v1-none` target:
+You need Rust (stable, 1.91 or newer; this is the `rust-version` in
+`Cargo.toml`, and CI has an MSRV job that builds with it) and the
+`wasm32v1-none` target:
 
 ```bash
 rustup target add wasm32v1-none

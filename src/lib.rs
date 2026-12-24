@@ -348,6 +348,27 @@ impl BridleContract {
         }
     }
 
+    /// Amount left in today's daily cap, never negative. Uses the effective
+    /// (rolled-over) state like [`Self::get_spend_status`]: on a new day it
+    /// is the whole cap. If the owner lowered the cap below what was already
+    /// spent today, it is 0 rather than negative.
+    ///
+    /// # Panics
+    /// - If the contract has not been initialized ([`Error::NotInitialized`]).
+    pub fn get_remaining_today(env: Env) -> i128 {
+        storage::require_initialized(&env);
+        let policy = storage::get_policy(&env);
+        let state = effective_spend_state(env.ledger().timestamp(), &storage::get_spend_state(&env));
+        (policy.daily_cap - state.spent_today).max(0)
+    }
+
+    /// The minimum number of ledgers required between one agent's approved
+    /// spends. 0 means the rule is off (the default).
+    pub fn get_min_spend_gap(env: Env) -> u32 {
+        storage::require_initialized(&env);
+        storage::get_min_gap(&env)
+    }
+
     /// The crate version this wasm was built from, e.g. `"0.2.0"`. Taken
     /// from `Cargo.toml` at compile time.
     pub fn version(env: Env) -> String {
@@ -794,6 +815,12 @@ fn evaluate_spend(
     // absurd owner-set caps; treat it as over the cap rather than trap.
     let spent_after = state.spent_today.checked_add(amount);
 
+    // Off when the gap is 0. Compared in ledger sequence numbers.
+    let gap = storage::get_min_gap(env);
+    let too_soon = gap > 0
+        && storage::get_last_spend(env, agent)
+            .is_some_and(|last| env.ledger().sequence() < last.saturating_add(gap));
+
     let reason = if amount <= 0 {
         Some(RejectReason::InvalidAmount)
     } else if !storage::get_agents(env).contains(agent) {
@@ -810,6 +837,8 @@ fn evaluate_spend(
         Some(RejectReason::ExceedsPerCallMax)
     } else if spent_after.is_none_or(|s| s > policy.daily_cap) {
         Some(RejectReason::ExceedsDailyCap)
+    } else if too_soon {
+        Some(RejectReason::SpendTooSoon)
     } else {
         None
     };

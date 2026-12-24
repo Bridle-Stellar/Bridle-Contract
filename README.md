@@ -78,6 +78,12 @@ sequenceDiagram
    This command will attempt to reject a spend of 10 units to the specified recipient.
 5. **Check the results**: After running these commands, check the output to see the results of your transactions.
 
+Need funded testnet accounts first? See the
+[testnet account and faucet walkthrough](docs/TESTNET_ACCOUNTS.md). For a
+full setup recipe, see the [CLI cookbook](docs/COOKBOOK.md), and to read a
+result on an explorer, see
+[Reading a Bridle transaction](docs/READING_A_TRANSACTION.md).
+
 AI agents are starting to pay for things on their own: API calls, data,
 compute, often through pay-per-request protocols like x402. Giving an
 agent a funded wallet is like handing someone your card with no limit.
@@ -317,15 +323,24 @@ testnet example — see [docs/EVENTS.md](docs/EVENTS.md).
 ## Non-goals
 
 - No UI or dashboard (see [Bridle Frontend](https://github.com/Bridle-Stellar/Bridle-Frontend)).
+  *Reason:* the contract enforces policy; presentation lives in a separate
+  repo. *Revisit if:* the Frontend repo is retired.
 - No relayer/backend service beyond what's needed to exercise the
   contract in tests (see [Bridle Backend](https://github.com/Bridle-Stellar/Bridle-Backend)).
+  *Reason:* off-chain services have a different release and security
+  surface than the contract. *Revisit if:* the Backend repo is retired.
 - No token custody: this contract only *authorizes* — it never holds or
   moves tokens. The relayer performs the actual SEP-41 transfer via the
   standard Soroban token contract once `check_and_record_spend` returns
-  `Approved`.
+  `Approved`. *Reason:* holding funds would enlarge the attack surface of
+  a policy contract. *Revisit if:* an audit concludes in-contract custody
+  is needed for a feature that cannot work otherwise.
 - No multi-owner or organization-hierarchy support in v1 — one owner, a
   small fixed set of agents. Storage is laid out so this could extend
   later without a breaking migration, but it isn't built now.
+  *Reason:* a single owner keeps the auth model small enough to audit.
+  *Revisit if:* users need shared control (for example multisig teams)
+  that a multisig owner account cannot provide.
 
 ## Build & test
 

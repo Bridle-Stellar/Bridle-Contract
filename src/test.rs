@@ -13,6 +13,39 @@ use crate::{BridleContract, BridleContractClient};
 
 const DAY: u64 = 86_400;
 
+#[test]
+fn data_key_variants_remain_in_append_only_order() {
+    let declaration = include_str!("storage.rs")
+        .split("pub enum DataKey {")
+        .nth(1)
+        .expect("DataKey declaration")
+        .split('}')
+        .next()
+        .expect("DataKey variants");
+    let variants: std::vec::Vec<_> = declaration
+        .lines()
+        .filter_map(|line| line.trim().strip_suffix(','))
+        .filter(|name| {
+            !name.is_empty()
+                && name
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || character == '_')
+        })
+        .collect();
+
+    assert!(
+        variants.starts_with(&[
+            "Owner",
+            "PendingOwner",
+            "Agents",
+            "Policy",
+            "Allowlist",
+            "SpendState",
+        ]),
+        "existing DataKey variants must keep their names and order"
+    );
+}
+
 struct Setup<'a> {
     env: Env,
     client: BridleContractClient<'a>,

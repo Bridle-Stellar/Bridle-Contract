@@ -27,6 +27,7 @@ document; see [section 4](#4-what-is-enforced-vs-what-is-recorded).
 | **Facilitator** (if Bridle is used with a literal x402 flow) | The agent's signed payment payload | Settle the payment. It never asks this contract anything. |
 | **Merchant** (allowlisted destination) | Its own address | Nothing. It receives funds. |
 | **Attacker** | Any of the above keys, or none | — |
+| **Guardian** (optional) | Guardian key | Stop spending, nothing else. `guardian_stop` can only turn the kill switch on; see [GUARDIAN_DESIGN.md](GUARDIAN_DESIGN.md). |
 | **Keeper** (anyone) | Any funded account | Nothing. `extend_ttl` needs no auth and changes no policy. |
 
 Assets, most valuable first:
@@ -100,6 +101,12 @@ first. Closing that gap for real means enforcing the policy inside the
 wallet itself, for example as an OpenZeppelin smart-account policy (see
 [OZ_POLICY_DESIGN.md](OZ_POLICY_DESIGN.md)).
 
+### Reentrancy and external calls (verified)
+
+- **No external calls.** The contract code in [`src/lib.rs`](../src/lib.rs), [`src/storage.rs`](../src/storage.rs), [`src/policy.rs`](../src/policy.rs), and [`src/events.rs`](../src/events.rs) contains no cross-contract invocation (`invoke_contract` / token client / callback). It only uses Soroban host primitives (`require_auth`, instance storage, ledger reads, TTL extension, events). The governed `token` [`Address`](../src/lib.rs) is compared for policy checks only; the contract never calls it.
+- **Why reentrancy is not an issue.** Because no external contract receives control, there is no reentrant path back into Bridle during `check_and_record_spend` or owner operations.
+- **If an external call is added later**, the same PR must update this section and apply checks-effects-interactions: perform auth/policy checks and persist state before the call, treat the callee as able to reenter with any stale signed authorization, check the call result, add an explicit reentrancy guard for state-changing paths, and add tests for the reentrant case.
+
 ## 5. Attack scenarios
 
 Each row assumes the attacker has exactly what the first column says.
@@ -109,7 +116,7 @@ Each row assumes the attacker has exactly what the first column says.
 | S1 | **Compromised relayer** | Skip the check, or submit the agent-signed `transfer` entry after a `Rejected`. Choose what to ask the agent to sign. | Each agent-signed transfer entry is bound to one destination and amount, has a nonce (single use) and expires (Backend default: 60 ledgers, about 5 minutes). The relayer can't change policy or forge approvals. | **Can move funds the policy would reject**, limited to transfers the agent signed. Visible on-chain as a transfer with no matching `spend_approved` event. Not prevented by this contract. |
 | S2 | **Stolen agent key** | Sign arbitrary transfers from the agent's wallet directly to the token contract, bypassing Bridle entirely. | Nothing in this contract, if the agent wallet is a plain account. Bridle-mediated spends are still capped. | **Funds at risk up to the wallet balance.** Mitigation is operational: keep the agent wallet's balance small and top it up, or put enforcement in a smart account (end of section 4). |
 | S3 | **Stolen owner key** | Change every rule: raise caps, allowlist own address, add agents, turn the kill switch off, transfer ownership. | Nothing on-chain. Every change emits an event. | **Full policy control.** Detect through events; there is no recovery inside the contract. Use a hardware wallet or a multisig account as owner. |
-| S4 | **Replayed authorization entry** | Resubmit an agent-signed `check_and_record_spend` (or transfer) entry. | Soroban auth consumes the entry's nonce; a replay fails in the host. Entries expire at their signature-expiration ledger. | **Prevented** by the Soroban host. The agent's signature covers contract, function and every argument, so it can't be reused for a different amount or destination. |
+| S4 | **Replayed authorization entry** | Resubmit an agent-signed `check_and_record_spend` (or transfer) entry. | Soroban auth entries are nonce-bound and argument-bound in the host model, so an identical signed entry is not reusable as a fresh authorization. Contract-side, a repeated identical spend request is re-evaluated against recorded state. | **Partially covered by test / host-limited.** [`repeated_same_spend_request_cannot_double_count_budget`](../src/test.rs) shows the same request cannot double-count budget (second attempt rejected; `spent_today` remains 100). Host nonce-replay rejection is not asserted here because `mock_all_auths()` does not model Soroban signature/nonces; no claim is made beyond that contract-level test. |
 | S5 | **TTL expiry** (no one calls the contract for a long time) | The instance and code get archived; calls fail until restored. | Every state change extends the TTL to about 30 days once it falls below about 15. Anyone can call `extend_ttl`. Archived entries can be restored by a restore operation (paid by whoever restores). | **Mitigated in v0.2.0.** Remaining risk: more than 30 days with no calls and no keeper. Then the guardrails, including the kill switch, are unavailable until someone pays to restore. |
 | S6 | **Griefing through large lists** | Make every spend expensive, or push the instance past the ledger entry size limit so every write, kill switch included, fails. | Only the owner can add entries. Since v0.2.0, at most 50 allowlist entries and 10 agents ([COSTS.md](COSTS.md)). | **Mitigated.** Worst-case instance is about 6.3 KB against a 64 KiB limit. |
 | S7 | **Malicious allowlisted merchant** | Charge for nothing, or take as much as policy allows. | Per-call max, daily cap, owner can remove it or flip the kill switch. | **Loss bounded by the caps**, at most `daily_cap` per UTC day across all merchants. `category` tags are reserved and not enforced in v0.x, so they don't limit this. |
@@ -118,6 +125,8 @@ Each row assumes the attacker has exactly what the first column says.
 | S10 | **Day-boundary double spend** | Spend a full cap just before 00:00 UTC and again just after. | Nothing. It is the documented calendar-day semantics; see [DAY_ROLLOVER.md](DAY_ROLLOVER.md) for the worked timeline and cap guidance. | **Up to 2× `daily_cap` within a few minutes, by design.** A rolling window would remove this but is not implemented ([issue #81](https://github.com/Bridle-Stellar/Bridle-Contract/issues/81)). |
 | S11 | **Lowering the cap below today's spend** | — | `remaining_today` goes negative and further spends today are rejected. | **Fails safe.** |
 | S12 | **Arithmetic overflow** (absurd caps near `i128::MAX`) | Make `spent_today + amount` overflow. | `checked_add`; an overflow is rejected as `ExceedsDailyCap`. Release builds also keep `overflow-checks = true`. | **Rejected, not trapped.** |
+| S13 | **Owner key stolen, loosening delay set** | Call `update_daily_cap`, `update_per_call_max`, `add_allowlist_entry` or `add_agent` to open the budget, or `set_loosen_delay(0)` to remove the delay. | Each of these is queued and waits `loosen_delay_ledgers`; `change_queued` is published immediately. Lowering the delay is itself queued behind the current delay. Anyone holding the legitimate owner key (or a key it was rotated to) can `cancel_pending_change` or tighten. | **The attacker gains nothing for the length of the delay, and the legitimate owner has that long to react.** If the attacker also controls the legitimate owner's recovery path, nothing changes (S3). The delay is off by default (`0`), so a deployment must set it. |
+| S14 | **Stolen guardian key** | Call `guardian_stop` and stop the agent. Nothing else: the guardian cannot turn the kill switch off, change a rule, or touch the guardian role. | Only the stored guardian's signature works; the function writes `kill_switch = true` and nothing else. | **Denial of service only, no funds at risk.** The owner resumes with `set_kill_switch(false)` and removes the key with `remove_guardian`. See [GUARDIAN_DESIGN.md](GUARDIAN_DESIGN.md). |
 
 ## 6. STRIDE summary
 
@@ -134,7 +143,8 @@ Each row assumes the attacker has exactly what the first column says.
 
 - Payments that never call it: direct transfers signed by the agent key,
   x402 facilitator settlement, a relayer that skips or ignores the check.
-- A stolen owner key.
+- A stolen owner key, beyond what the loosening delay buys (S13). The
+  kill switch can still be turned off, and ownership transferred, at once.
 - Bugs in the Backend or Frontend, in soroban-sdk, in the Soroban host or
   in the token contract.
 - Merchants that take payment and don't deliver.

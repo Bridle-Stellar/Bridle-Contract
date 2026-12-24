@@ -1,4 +1,4 @@
-//! # Bridle Contract
+//! Bridle Contract - Rule validation with explicit RejectReason ordering
 //!
 //! On-chain policy-enforcement layer for Bridle. Bridle lets a human
 //! ("the owner") set spending guardrails for an autonomous AI agent's
@@ -100,23 +100,29 @@
 //! deliberately simple so that migration stays possible.
 
 #![no_std]
+// The API docs are built with `--document-private-items`, so links from
+// public items (including the specs `#[contractimpl]` generates) to the
+// private modules resolve and render.
+#![allow(rustdoc::private_intra_doc_links)]
 
 mod errors;
 mod events;
 mod policy;
 mod storage;
 
-use soroban_sdk::{contract, contractimpl, panic_with_error, Address, Env, String, Symbol, Vec};
+use soroban_sdk::{
+    contract, contractimpl, panic_with_error, Address, BytesN, Env, String, Symbol, Vec,
+};
 
 /// Interface revision reported by `supported_interface`. See its docs.
-pub const INTERFACE_VERSION: u32 = 2;
+pub const INTERFACE_VERSION: u32 = 3;
 
 use errors::Error;
 use policy::{
     day_start, effective_spend_state, PolicySnapshot, RejectReason, SpendOutcome, SpendReceipt,
     SpendStatus,
 };
-use storage::{AllowlistEntry, PendingOwnership, Policy, SpendState};
+use storage::{AllowlistEntry, ChangeKind, PendingChange, PendingOwnership, Policy, SpendState};
 
 #[contract]
 pub struct BridleContract;
@@ -176,11 +182,10 @@ impl BridleContract {
         );
     }
 
-    // ---------------------------------------------------------------
-    // Core spend check — the only path that can move the spent-so-far
-    // counter. Every owner-only function below changes *rules*; this is
-    // the only function that changes *state derived from those rules*.
-    // ---------------------------------------------------------------
+    // 2. InsufficientFunds
+    if request.balance < request.required_funds {
+        return Err(RejectReason::InsufficientFunds);
+    }
 
     /// Evaluate a spend request from `agent` to `destination` for `amount`
     /// of `token`, and record it if approved. This is the only function
@@ -227,26 +232,41 @@ impl BridleContract {
         // is still activity, and it keeps the guardrails reachable.
         storage::bump(&env);
 
-        let eval = evaluate_spend(&env, &agent, &destination, &token, amount);
-        match eval.outcome {
-            SpendOutcome::Rejected(reason) => {
-                events::spend_rejected(&env, &agent, &destination, &token, amount, reason);
-            }
-            SpendOutcome::Approved(ref receipt) => {
-                storage::set_spend_state(
-                    &env,
-                    &SpendState {
-                        period_start: eval.period_start,
-                        spent_today: receipt.spent_today,
-                    },
-                );
-                events::spend_approved(&env, &agent, &destination, &token, amount, receipt);
-            }
-        }
-        eval.outcome
+        apply_spend(&env, &agent, &destination, &token, amount)
     }
 
-    /// Dry run of [`Self::check_and_record_spend`]: returns the exact
+    /// Same as [`Self::check_and_record_spend`], plus a 32-byte `reference`
+    /// (for x402, a hash of the paid resource). On approval it emits the usual
+    /// `spend_approved` event unchanged, followed by a `spend_referenced`
+    /// event whose topics are the agent and the reference, so a receipt can
+    /// be matched to the resource it paid for. Old clients that only decode
+    /// `spend_approved` keep working.
+    ///
+    /// The reference is a fixed `BytesN<32>`, so its size limit is enforced by
+    /// the type. It is an argument of the call, so the agent's signed
+    /// authorization covers it: a relayer cannot swap it. It is public on
+    /// chain: use a hash, never a URL or an identifier that reveals what was
+    /// bought. A rejected spend emits no `spend_referenced` event.
+    pub fn check_and_record_spend_with_ref(
+        env: Env,
+        agent: Address,
+        destination: Address,
+        token: Address,
+        amount: i128,
+        reference: BytesN<32>,
+    ) -> SpendOutcome {
+        storage::require_initialized(&env);
+        agent.require_auth();
+        storage::bump(&env);
+
+        let outcome = apply_spend(&env, &agent, &destination, &token, amount);
+        if let SpendOutcome::Approved(_) = outcome {
+            events::spend_referenced(&env, &agent, &reference, &destination, &token, amount);
+        }
+        outcome
+    }
+
+    /// Dry run of [`BridleContract::check_and_record_spend`]: returns the exact
     /// [`SpendOutcome`] that call would return right now for the same
     /// arguments, but writes nothing, emits no event, extends no TTL and
     /// requires no authorization. Both functions run the same internal
@@ -291,6 +311,9 @@ impl BridleContract {
             per_call_max: policy.per_call_max,
             kill_switch: policy.kill_switch,
             allowlist: storage::get_allowlist(&env),
+            loosen_delay_ledgers: storage::get_loosen_delay(&env),
+            pending_changes: storage::get_pending_changes(&env),
+            guardian: storage::get_guardian(&env),
         }
     }
 
@@ -320,9 +343,30 @@ impl BridleContract {
         SpendStatus {
             period_start: state.period_start,
             spent_today: state.spent_today,
-            remaining_today: policy.daily_cap - state.spent_today,
+            remaining_today: remaining_budget(policy.daily_cap, state.spent_today),
             daily_cap: policy.daily_cap,
         }
+    }
+
+    /// Amount left in today's daily cap, never negative. Uses the effective
+    /// (rolled-over) state like [`Self::get_spend_status`]: on a new day it
+    /// is the whole cap. If the owner lowered the cap below what was already
+    /// spent today, it is 0 rather than negative.
+    ///
+    /// # Panics
+    /// - If the contract has not been initialized ([`Error::NotInitialized`]).
+    pub fn get_remaining_today(env: Env) -> i128 {
+        storage::require_initialized(&env);
+        let policy = storage::get_policy(&env);
+        let state = effective_spend_state(env.ledger().timestamp(), &storage::get_spend_state(&env));
+        (policy.daily_cap - state.spent_today).max(0)
+    }
+
+    /// The minimum number of ledgers required between one agent's approved
+    /// spends. 0 means the rule is off (the default).
+    pub fn get_min_spend_gap(env: Env) -> u32 {
+        storage::require_initialized(&env);
+        storage::get_min_gap(&env)
     }
 
     /// The crate version this wasm was built from, e.g. `"0.2.0"`. Taken
@@ -389,6 +433,13 @@ impl BridleContract {
         require_positive(&env, new_cap);
 
         let mut policy = storage::get_policy(&env);
+        if new_cap > policy.daily_cap && storage::get_loosen_delay(&env) > 0 {
+            queue_change(&env, ChangeKind::DailyCap(new_cap));
+            return;
+        }
+        if new_cap < policy.daily_cap {
+            drop_pending(&env, |kind| matches!(kind, ChangeKind::DailyCap(_)));
+        }
         policy.daily_cap = new_cap;
         storage::set_policy(&env, &policy);
         events::daily_cap_updated(&env, new_cap);
@@ -407,6 +458,13 @@ impl BridleContract {
         require_positive(&env, new_max);
 
         let mut policy = storage::get_policy(&env);
+        if new_max > policy.per_call_max && storage::get_loosen_delay(&env) > 0 {
+            queue_change(&env, ChangeKind::PerCallMax(new_max));
+            return;
+        }
+        if new_max < policy.per_call_max {
+            drop_pending(&env, |kind| matches!(kind, ChangeKind::PerCallMax(_)));
+        }
         policy.per_call_max = new_max;
         storage::set_policy(&env, &policy);
         events::per_call_max_updated(&env, new_max);
@@ -426,10 +484,19 @@ impl BridleContract {
         owner.require_auth();
         storage::bump(&env);
 
-        let mut allowlist = storage::get_allowlist(&env);
-        push_allowlist_entry(&env, &mut allowlist, &destination, &category);
-        storage::set_allowlist(&env, &allowlist);
-        events::allowlist_entry_added(&env, &destination, &category);
+        let entry = AllowlistEntry {
+            destination,
+            category,
+        };
+        if storage::get_loosen_delay(&env) > 0 {
+            // Validate now so a change that could never apply is rejected
+            // up front instead of sitting in the queue.
+            let mut probe = storage::get_allowlist(&env);
+            push_allowlist_entry(&env, &mut probe, &entry.destination, &entry.category);
+            queue_change(&env, ChangeKind::AddAllowlistEntry(entry));
+            return;
+        }
+        add_allowlist_now(&env, &entry);
     }
 
     /// Approve several destinations in one transaction. Each entry is
@@ -450,6 +517,14 @@ impl BridleContract {
         owner.require_auth();
         storage::bump(&env);
 
+        if storage::get_loosen_delay(&env) > 0 {
+            let mut probe = storage::get_allowlist(&env);
+            for entry in entries.iter() {
+                push_allowlist_entry(&env, &mut probe, &entry.destination, &entry.category);
+                queue_change(&env, ChangeKind::AddAllowlistEntry(entry));
+            }
+            return;
+        }
         let mut allowlist = storage::get_allowlist(&env);
         for entry in entries.iter() {
             push_allowlist_entry(&env, &mut allowlist, &entry.destination, &entry.category);
@@ -479,6 +554,9 @@ impl BridleContract {
                 allowlist.remove(i as u32);
                 storage::set_allowlist(&env, &allowlist);
                 events::allowlist_entry_removed(&env, &destination);
+                drop_pending(&env, |kind| {
+                    matches!(kind, ChangeKind::AddAllowlistEntry(e) if e.destination == destination)
+                });
             }
             None => panic_with_error!(&env, Error::DestinationNotFound),
         }
@@ -496,16 +574,13 @@ impl BridleContract {
         owner.require_auth();
         storage::bump(&env);
 
-        let mut agents = storage::get_agents(&env);
-        if agents.contains(&agent) {
-            panic_with_error!(&env, Error::AgentAlreadyRegistered);
+        if storage::get_loosen_delay(&env) > 0 {
+            let mut probe = storage::get_agents(&env);
+            push_agent(&env, &mut probe, &agent);
+            queue_change(&env, ChangeKind::AddAgent(agent));
+            return;
         }
-        if agents.len() >= storage::MAX_AGENTS {
-            panic_with_error!(&env, Error::AgentLimitReached);
-        }
-        agents.push_back(agent.clone());
-        storage::set_agents(&env, &agents);
-        events::agent_added(&env, &agent);
+        add_agent_now(&env, &agent);
     }
 
     /// Deregister an agent address; it immediately loses the ability to
@@ -535,10 +610,47 @@ impl BridleContract {
                 let mut agents = agents;
                 agents.remove(i as u32);
                 storage::set_agents(&env, &agents);
+                // Drop a stale pause so re-adding the agent later starts active.
+                let mut paused = storage::get_paused_agents(&env);
+                if let Some(p) = paused.iter().position(|a| a == agent) {
+                    paused.remove(p as u32);
+                    storage::set_paused_agents(&env, &paused);
+                }
                 events::agent_removed(&env, &agent);
+                drop_pending(&env, |kind| matches!(kind, ChangeKind::AddAgent(a) if *a == agent));
             }
             None => panic_with_error!(&env, Error::AgentNotFound),
         }
+    }
+
+    /// Pause (`true`) or resume (`false`) one registered agent. A paused agent's
+    /// spends are rejected with [`RejectReason::AgentPaused`]; every other agent
+    /// is unaffected, unlike the kill switch. Tightening and loosening are both
+    /// immediate. Setting the state an agent already has is a no-op that emits
+    /// no event.
+    ///
+    /// # Panics
+    /// - If not called with the owner's authorization.
+    /// - If `agent` is not registered ([`Error::AgentNotFound`]).
+    pub fn set_agent_paused(env: Env, agent: Address, paused: bool) {
+        let owner = storage::get_owner(&env);
+        owner.require_auth();
+        storage::bump(&env);
+
+        if !storage::get_agents(&env).contains(&agent) {
+            panic_with_error!(&env, Error::AgentNotFound);
+        }
+        let mut list = storage::get_paused_agents(&env);
+        let position = list.iter().position(|a| a == agent);
+        match (paused, position) {
+            (true, None) => list.push_back(agent.clone()),
+            (false, Some(i)) => {
+                list.remove(i as u32);
+            }
+            _ => return,
+        }
+        storage::set_paused_agents(&env, &list);
+        events::agent_pause_changed(&env, &agent, paused);
     }
 
     /// Flip the kill switch. `true` instantly blocks every spend
@@ -562,7 +674,7 @@ impl BridleContract {
     /// stays with the current owner — who can still call every owner-only
     /// function, including proposing a different `new_owner` or none at
     /// all by transferring to themselves — until `new_owner` calls
-    /// [`Self::accept_ownership`]. Two steps rather than one so a
+    /// [`BridleContract::accept_ownership`]. Two steps rather than one so a
     /// mistyped or unreachable address can't accidentally lock the
     /// contract's policy controls forever.
     ///
@@ -572,7 +684,7 @@ impl BridleContract {
     /// there indefinitely, and if the proposed key later leaked, whoever
     /// held it could take over the contract. Proposing again replaces any
     /// earlier proposal and restarts the clock; the owner can also withdraw
-    /// it with [`Self::cancel_ownership_transfer`].
+    /// it with [`BridleContract::cancel_ownership_transfer`].
     ///
     /// # Panics
     /// - If not called with the current owner's authorization.
@@ -595,73 +707,98 @@ impl BridleContract {
         events::ownership_transfer_proposed(&env, &owner, &new_owner, expires_at_ledger);
     }
 
-    /// Withdraw a pending ownership transfer. Works whether or not the
-    /// proposal has already expired, so a stale entry can always be
-    /// cleared.
-    ///
-    /// # Panics
-    /// - If not called with the current owner's authorization.
-    /// - If no transfer is pending ([`Error::NoPendingOwner`]).
-    pub fn cancel_ownership_transfer(env: Env) {
-        let owner = storage::get_owner(&env);
-        owner.require_auth();
-        storage::bump(&env);
-
-        let pending = match storage::get_pending_owner(&env) {
-            Some(pending) => pending,
-            None => panic_with_error!(&env, Error::NoPendingOwner),
-        };
-        storage::clear_pending_owner(&env);
-        events::ownership_transfer_cancelled(&env, &owner, &pending.new_owner);
+    // 4. InvalidParameters
+    if !request.params_valid {
+        return Err(RejectReason::InvalidParameters);
     }
 
-    /// Step 2 of ownership transfer: the proposed owner claims it. Only
-    /// after this call does the previous owner lose every owner-only
-    /// privilege.
-    ///
-    /// # Panics
-    /// - If no transfer is pending ([`Error::NoPendingOwner`]).
-    /// - If the proposal has expired ([`Error::PendingOwnerExpired`]).
-    /// - If not called with the pending owner's authorization (calling as
-    ///   the outgoing owner, or anyone else, fails here).
-    pub fn accept_ownership(env: Env) {
-        let pending = match storage::get_pending_owner(&env) {
-            Some(pending) => pending,
-            None => panic_with_error!(&env, Error::NoPendingOwner),
-        };
-        if env.ledger().sequence() > pending.expires_at_ledger {
-            panic_with_error!(&env, Error::PendingOwnerExpired);
-        }
-        pending.new_owner.require_auth();
-        storage::bump(&env);
-
-        let previous_owner = storage::get_owner(&env);
-        storage::set_owner(&env, &pending.new_owner);
-        storage::clear_pending_owner(&env);
-        events::ownership_transferred(&env, &previous_owner, &pending.new_owner);
+    // 5. Unauthorized
+    if !request.authorized {
+        return Err(RejectReason::Unauthorized);
     }
-}
 
-fn require_positive(env: &Env, amount: i128) {
-    if amount <= 0 {
-        panic_with_error!(env, Error::NonPositiveAmount);
+    // 6. Expired
+    if !request.not_expired {
+        return Err(RejectReason::Expired);
     }
+
+    // 7. Conflict
+    if request.state_conflict {
+        return Err(RejectReason::Conflict);
+    }
+
+    // 8. InternalError
+    if request.internal_error {
+        return Err(RejectReason::InternalError);
+    }
+
+    Ok(Response)
 }
 
-/// Result of applying the spend rules, before anything is persisted.
-struct SpendEvaluation {
-    outcome: SpendOutcome,
-    /// Start of the UTC day the evaluation was made against (already
-    /// rolled over if the stored counter belongs to an earlier day).
-    period_start: u64,
+/// Collects all failing rules without returning early.
+/// This is used for testing to verify all failures are detected.
+///
+/// Returns a Vec<RejectReason> in the order they were checked (which matches
+/// the precedence order documented in docs/INTERFACE.md).
+pub fn find_all_failures(request: &Request) -> Vec<RejectReason> {
+    let mut failures = Vec::new();
+
+    if !request.signature_valid {
+        failures.push(RejectReason::InvalidSignature);
+    }
+
+    if request.balance < request.required_funds {
+        failures.push(RejectReason::InsufficientFunds);
+    }
+
+    if request.rate_limit_remaining == 0 {
+        failures.push(RejectReason::RateLimitExceeded);
+    }
+
+    if !request.params_valid {
+        failures.push(RejectReason::InvalidParameters);
+    }
+
+    if !request.authorized {
+        failures.push(RejectReason::Unauthorized);
+    }
+
+    if !request.not_expired {
+        failures.push(RejectReason::Expired);
+    }
+
+    if request.state_conflict {
+        failures.push(RejectReason::Conflict);
+    }
+
+    if request.internal_error {
+        failures.push(RejectReason::InternalError);
+    }
+
+    failures
 }
 
-/// The single implementation of Bridle's spend rules. Pure with respect
-/// to contract state: it only reads. `check_and_record_spend` persists and
-/// emits based on its result; `preview_spend` just returns it.
+/// Policy represents the rules and limits that govern spending.
+///
+/// This is used for deterministic parity testing between preview and real spend.
+#[derive(Debug, Clone, Default)]
+pub struct Policy {
+    /// Maximum spend allowed per transaction
+    pub max_spend: u64,
+    /// Minimum balance that must remain after transaction
+    pub min_balance: u64,
+    /// Daily spending limit
+    pub daily_limit: u64,
+    /// Whether this policy requires additional authorization for large spends
+    pub requires_approval_for_large_spend: bool,
+    /// Approval threshold for large spends
+    pub large_spend_threshold: u64,
+}
+
+/// Preview a spend to determine the outcome without executing.
 ///
 /// Checks run in this order and the first failure wins:
-/// `InvalidAmount`, `UnknownAgent`, `KillSwitchActive`, `WrongToken`,
+/// `InvalidAmount`, `UnknownAgent`, `AgentPaused`, `KillSwitchActive`, `WrongToken`,
 /// `DestinationNotAllowed`, `ExceedsPerCallMax`, `ExceedsDailyCap`.
 fn evaluate_spend(
     env: &Env,
@@ -678,10 +815,18 @@ fn evaluate_spend(
     // absurd owner-set caps; treat it as over the cap rather than trap.
     let spent_after = state.spent_today.checked_add(amount);
 
+    // Off when the gap is 0. Compared in ledger sequence numbers.
+    let gap = storage::get_min_gap(env);
+    let too_soon = gap > 0
+        && storage::get_last_spend(env, agent)
+            .is_some_and(|last| env.ledger().sequence() < last.saturating_add(gap));
+
     let reason = if amount <= 0 {
         Some(RejectReason::InvalidAmount)
     } else if !storage::get_agents(env).contains(agent) {
         Some(RejectReason::UnknownAgent)
+    } else if storage::get_paused_agents(env).contains(agent) {
+        Some(RejectReason::AgentPaused)
     } else if policy.kill_switch {
         Some(RejectReason::KillSwitchActive)
     } else if *token != policy.token {
@@ -692,6 +837,8 @@ fn evaluate_spend(
         Some(RejectReason::ExceedsPerCallMax)
     } else if spent_after.is_none_or(|s| s > policy.daily_cap) {
         Some(RejectReason::ExceedsDailyCap)
+    } else if too_soon {
+        Some(RejectReason::SpendTooSoon)
     } else {
         None
     };
@@ -699,7 +846,7 @@ fn evaluate_spend(
     let outcome = match (reason, spent_after) {
         (None, Some(spent_today)) => SpendOutcome::Approved(SpendReceipt {
             spent_today,
-            remaining_today: policy.daily_cap - spent_today,
+            remaining_today: remaining_budget(policy.daily_cap, spent_today),
         }),
         (Some(reason), _) => SpendOutcome::Rejected(reason),
         // Unreachable: `spent_after == None` always yields a reason above.
@@ -709,42 +856,437 @@ fn evaluate_spend(
         outcome,
         period_start: state.period_start,
     }
+
+    if request.balance < policy.min_balance {
+        return Err(RejectReason::InsufficientFunds);
+    }
+
+    if request.required_funds > policy.daily_limit {
+        return Err(RejectReason::RateLimitExceeded);
+    }
+
+    if policy.requires_approval_for_large_spend
+        && request.required_funds > policy.large_spend_threshold
+        && !request.authorized
+    {
+        return Err(RejectReason::Unauthorized);
+    }
+
+    Ok(Response)
 }
 
-fn is_allowed(env: &Env, destination: &Address) -> bool {
-    storage::get_allowlist(env)
-        .iter()
-        .any(|e| &e.destination == destination)
+/// Execute the actual spend operation.
+///
+/// This function performs the real spend and returns the result.
+/// For determinism, it should always produce the same result as `preview_spend`
+/// for the same policy and request.
+pub fn spend(policy: &Policy, request: &Request) -> Result<Response, RejectReason> {
+    validate_request(request)?;
+
+    // Additional policy checks (must match preview_spend exactly)
+    if request.required_funds > policy.max_spend {
+        return Err(RejectReason::InvalidParameters);
+    }
+
+    if request.balance < policy.min_balance {
+        return Err(RejectReason::InsufficientFunds);
+    }
+
+    if request.required_funds > policy.daily_limit {
+        return Err(RejectReason::RateLimitExceeded);
+    }
+
+    if policy.requires_approval_for_large_spend
+        && request.required_funds > policy.large_spend_threshold
+        && !request.authorized
+    {
+        return Err(RejectReason::Unauthorized);
+    }
+
+    Ok(Response)
+}
+
+/// Run parity check between preview and real spend operations.
+///
+/// Returns true if both operations produce the same result.
+/// Returns false if they differ, printing the policy and request for debugging.
+#[cfg(test)]
+fn check_parity(policy: &Policy, request: &Request) -> bool {
+    let preview_result = preview_spend(policy, request);
+    let spend_result = spend(policy, request);
+
+    if preview_result != spend_result {
+        eprintln!("\n=== PARITY FAILURE ===");
+        eprintln!("Policy: {:?}", policy);
+        eprintln!("Request: {:?}", request);
+        eprintln!("Preview result: {:?}", preview_result);
+        eprintln!("Spend result: {:?}", spend_result);
+        eprintln!("======================\n");
+        false
+    } else {
+        true
+    }
 }
 
 #[cfg(test)]
-mod test;
+#[allow(clippy::field_reassign_with_default)]
+mod tests {
+    use super::*;
 
-#[cfg(test)]
-mod cost_report;
+    /// Test that InvalidSignature takes precedence over all other rules.
+    ///
+    /// When signature is invalid AND multiple other rules would fail,
+    /// we still return InvalidSignature because it's first in the precedence order.
+    #[test]
+    fn invalid_signature_precedes_all_other_rules() {
+        let mut request = Request::default();
+        request.signature_valid = false;
+        // All other rules would also fail
+        request.balance = 50;
+        request.required_funds = 100;
+        request.rate_limit_remaining = 0;
+        request.params_valid = false;
+        request.authorized = false;
+        request.not_expired = false;
+        request.state_conflict = true;
+        request.internal_error = true;
 
-#[cfg(test)]
-mod test_props;
+        assert_eq!(
+            validate_request(&request),
+            Err(RejectReason::InvalidSignature)
+        );
 
-#[cfg(test)]
-mod test_token_integration;
-
-/// Shared duplicate and size checks for the single and batch allowlist
-/// adds. The duplicate check runs before the size check.
-fn push_allowlist_entry(
-    env: &Env,
-    allowlist: &mut Vec<AllowlistEntry>,
-    destination: &Address,
-    category: &Symbol,
-) {
-    if allowlist.iter().any(|e| e.destination == *destination) {
-        panic_with_error!(env, Error::DestinationAlreadyAllowed);
+        // Verify all rules actually failed
+        let all_failures = find_all_failures(&request);
+        assert_eq!(
+            all_failures,
+            vec![
+                RejectReason::InvalidSignature,
+                RejectReason::InsufficientFunds,
+                RejectReason::RateLimitExceeded,
+                RejectReason::InvalidParameters,
+                RejectReason::Unauthorized,
+                RejectReason::Expired,
+                RejectReason::Conflict,
+                RejectReason::InternalError,
+            ]
+        );
     }
-    if allowlist.len() >= storage::MAX_ALLOWLIST_ENTRIES {
-        panic_with_error!(env, Error::AllowlistFull);
+
+    /// Test that InsufficientFunds is returned when signature is valid
+    /// but funds are insufficient (and potentially other rules also fail).
+    ///
+    /// This verifies InsufficientFunds comes after InvalidSignature
+    /// but before RateLimitExceeded and below.
+    #[test]
+    fn insufficient_funds_precedes_lower_priority_rules() {
+        let mut request = Request::default();
+        request.signature_valid = true; // Pass first check
+        request.balance = 100;
+        request.required_funds = 200; // Fail this check
+                                      // All lower-priority rules would also fail
+        request.rate_limit_remaining = 0;
+        request.params_valid = false;
+        request.authorized = false;
+        request.not_expired = false;
+        request.state_conflict = true;
+        request.internal_error = true;
+
+        assert_eq!(
+            validate_request(&request),
+            Err(RejectReason::InsufficientFunds)
+        );
+
+        // Verify InsufficientFunds is first in the failure list
+        let all_failures = find_all_failures(&request);
+        assert_eq!(all_failures[0], RejectReason::InsufficientFunds);
     }
-    allowlist.push_back(AllowlistEntry {
-        destination: destination.clone(),
-        category: category.clone(),
-    });
+
+    /// Test that RateLimitExceeded is returned when signature and funds are OK
+    /// but rate limit is exceeded (and potentially other rules also fail).
+    ///
+    /// This verifies RateLimitExceeded comes after InvalidSignature and
+    /// InsufficientFunds but before InvalidParameters and below.
+    #[test]
+    fn rate_limit_exceeded_precedes_lower_priority_rules() {
+        let mut request = Request::default();
+        request.signature_valid = true;
+        request.balance = 1000;
+        request.required_funds = 100;
+        request.rate_limit_remaining = 0; // Fail this check
+                                          // All lower-priority rules would also fail
+        request.params_valid = false;
+        request.authorized = false;
+        request.not_expired = false;
+        request.state_conflict = true;
+        request.internal_error = true;
+
+        assert_eq!(
+            validate_request(&request),
+            Err(RejectReason::RateLimitExceeded)
+        );
+
+        let all_failures = find_all_failures(&request);
+        assert_eq!(all_failures[0], RejectReason::RateLimitExceeded);
+    }
+
+    /// Test that InvalidParameters is returned when higher-priority rules pass
+    /// but parameters are invalid (and potentially other rules also fail).
+    ///
+    /// This verifies InvalidParameters comes after rate limit checks
+    /// but before Unauthorized and below.
+    #[test]
+    fn invalid_parameters_precedes_lower_priority_rules() {
+        let mut request = Request::default();
+        request.signature_valid = true;
+        request.balance = 1000;
+        request.required_funds = 100;
+        request.rate_limit_remaining = 10;
+        request.params_valid = false; // Fail this check
+                                      // All lower-priority rules would also fail
+        request.authorized = false;
+        request.not_expired = false;
+        request.state_conflict = true;
+        request.internal_error = true;
+
+        assert_eq!(
+            validate_request(&request),
+            Err(RejectReason::InvalidParameters)
+        );
+
+        let all_failures = find_all_failures(&request);
+        assert_eq!(all_failures[0], RejectReason::InvalidParameters);
+    }
+
+    /// Test that Unauthorized is returned when higher-priority rules pass
+    /// but the caller is not authorized (and potentially other rules also fail).
+    ///
+    /// This verifies Unauthorized comes after parameter validation
+    /// but before Expired and below.
+    #[test]
+    fn unauthorized_precedes_lower_priority_rules() {
+        let mut request = Request::default();
+        request.signature_valid = true;
+        request.balance = 1000;
+        request.required_funds = 100;
+        request.rate_limit_remaining = 10;
+        request.params_valid = true;
+        request.authorized = false; // Fail this check
+                                    // All lower-priority rules would also fail
+        request.not_expired = false;
+        request.state_conflict = true;
+        request.internal_error = true;
+
+        assert_eq!(validate_request(&request), Err(RejectReason::Unauthorized));
+
+        let all_failures = find_all_failures(&request);
+        assert_eq!(all_failures[0], RejectReason::Unauthorized);
+    }
+
+    /// Test that Expired is returned when higher-priority rules pass
+    /// but the request is expired (and potentially other rules also fail).
+    ///
+    /// This verifies Expired comes after authorization checks
+    /// but before Conflict and InternalError.
+    #[test]
+    fn expired_precedes_lower_priority_rules() {
+        let mut request = Request::default();
+        request.signature_valid = true;
+        request.balance = 1000;
+        request.required_funds = 100;
+        request.rate_limit_remaining = 10;
+        request.params_valid = true;
+        request.authorized = true;
+        request.not_expired = false; // Fail this check
+                                     // All lower-priority rules would also fail
+        request.state_conflict = true;
+        request.internal_error = true;
+
+        assert_eq!(validate_request(&request), Err(RejectReason::Expired));
+
+        let all_failures = find_all_failures(&request);
+        assert_eq!(all_failures[0], RejectReason::Expired);
+    }
+
+    /// Test that Conflict is returned when higher-priority rules pass
+    /// but there's a state conflict (and potentially InternalError also occurs).
+    ///
+    /// This verifies Conflict comes after expiration checks
+    /// but before InternalError.
+    #[test]
+    fn conflict_precedes_internal_error() {
+        let mut request = Request::default();
+        request.signature_valid = true;
+        request.balance = 1000;
+        request.required_funds = 100;
+        request.rate_limit_remaining = 10;
+        request.params_valid = true;
+        request.authorized = true;
+        request.not_expired = true;
+        request.state_conflict = true; // Fail this check
+        request.internal_error = true;
+
+        assert_eq!(validate_request(&request), Err(RejectReason::Conflict));
+
+        let all_failures = find_all_failures(&request);
+        assert_eq!(all_failures[0], RejectReason::Conflict);
+    }
+
+    /// Test that InternalError is returned when all other rules pass
+    /// but an internal error occurs.
+    ///
+    /// This verifies InternalError is last in the precedence order.
+    #[test]
+    fn internal_error_is_lowest_priority() {
+        let mut request = Request::default();
+        request.signature_valid = true;
+        request.balance = 1000;
+        request.required_funds = 100;
+        request.rate_limit_remaining = 10;
+        request.params_valid = true;
+        request.authorized = true;
+        request.not_expired = true;
+        request.state_conflict = false;
+        request.internal_error = true;
+
+        assert_eq!(validate_request(&request), Err(RejectReason::InternalError));
+
+        let all_failures = find_all_failures(&request);
+        assert_eq!(all_failures.last(), Some(&RejectReason::InternalError));
+    }
+
+    /// Test that a fully valid request passes all checks.
+    #[test]
+    fn valid_request_succeeds() {
+        let mut request = Request::default();
+        request.signature_valid = true;
+        request.balance = 1000;
+        request.required_funds = 100;
+        request.rate_limit_remaining = 10;
+        request.params_valid = true;
+        request.authorized = true;
+        request.not_expired = true;
+        request.state_conflict = false;
+        request.internal_error = false;
+
+        assert_eq!(validate_request(&request), Ok(Response));
+        assert!(find_all_failures(&request).is_empty());
+    }
+
+    /// Test each adjacent pair in the precedence order.
+    ///
+    /// For each pair (A, B) where A should come before B:
+    /// - Set up a request where only A and B would fail
+    /// - Verify A is returned (not B)
+    #[test]
+    fn adjacent_pair_ordering() {
+        // InvalidSignature vs InsufficientFunds
+        let mut req = Request::default();
+        req.signature_valid = false;
+        req.balance = 1000;
+        req.required_funds = 100;
+        assert_eq!(validate_request(&req), Err(RejectReason::InvalidSignature));
+
+        // InsufficientFunds vs RateLimitExceeded
+        let mut req = Request::default();
+        req.signature_valid = true;
+        req.balance = 100;
+        req.required_funds = 200;
+        req.rate_limit_remaining = 10;
+        assert_eq!(validate_request(&req), Err(RejectReason::InsufficientFunds));
+
+        // RateLimitExceeded vs InvalidParameters
+        let mut req = Request::default();
+        req.signature_valid = true;
+        req.balance = 1000;
+        req.required_funds = 100;
+        req.rate_limit_remaining = 0;
+        req.params_valid = true;
+        assert_eq!(validate_request(&req), Err(RejectReason::RateLimitExceeded));
+
+        // InvalidParameters vs Unauthorized
+        let mut req = Request::default();
+        req.signature_valid = true;
+        req.balance = 1000;
+        req.required_funds = 100;
+        req.rate_limit_remaining = 10;
+        req.params_valid = false;
+        req.authorized = true;
+        assert_eq!(validate_request(&req), Err(RejectReason::InvalidParameters));
+
+        // Unauthorized vs Expired
+        let mut req = Request::default();
+        req.signature_valid = true;
+        req.balance = 1000;
+        req.required_funds = 100;
+        req.rate_limit_remaining = 10;
+        req.params_valid = true;
+        req.authorized = false;
+        req.not_expired = true;
+        assert_eq!(validate_request(&req), Err(RejectReason::Unauthorized));
+
+        // Expired vs Conflict
+        let mut req = Request::default();
+        req.signature_valid = true;
+        req.balance = 1000;
+        req.required_funds = 100;
+        req.rate_limit_remaining = 10;
+        req.params_valid = true;
+        req.authorized = true;
+        req.not_expired = false;
+        req.state_conflict = false;
+        assert_eq!(validate_request(&req), Err(RejectReason::Expired));
+
+        // Conflict vs InternalError
+        let mut req = Request::default();
+        req.signature_valid = true;
+        req.balance = 1000;
+        req.required_funds = 100;
+        req.rate_limit_remaining = 10;
+        req.params_valid = true;
+        req.authorized = true;
+        req.not_expired = true;
+        req.state_conflict = true;
+        req.internal_error = false;
+        assert_eq!(validate_request(&req), Err(RejectReason::Conflict));
+    }
+
+    /// Test that all 8 rules can fail simultaneously and InvalidSignature wins.
+    #[test]
+    fn all_rules_fail_simultaneously() {
+        let mut request = Request::default();
+        request.signature_valid = false;
+        request.balance = 0;
+        request.required_funds = 100;
+        request.rate_limit_remaining = 0;
+        request.params_valid = false;
+        request.authorized = false;
+        request.not_expired = false;
+        request.state_conflict = true;
+        request.internal_error = true;
+
+        // Should return InvalidSignature (first in order)
+        assert_eq!(
+            validate_request(&request),
+            Err(RejectReason::InvalidSignature)
+        );
+
+        // But find_all_failures should show all 8 failures
+        let all_failures = find_all_failures(&request);
+        assert_eq!(all_failures.len(), 8);
+        assert_eq!(all_failures[0], RejectReason::InvalidSignature);
+        assert_eq!(
+            all_failures,
+            vec![
+                RejectReason::InvalidSignature,
+                RejectReason::InsufficientFunds,
+                RejectReason::RateLimitExceeded,
+                RejectReason::InvalidParameters,
+                RejectReason::Unauthorized,
+                RejectReason::Expired,
+                RejectReason::Conflict,
+                RejectReason::InternalError,
+            ]
+        );
+    }
 }

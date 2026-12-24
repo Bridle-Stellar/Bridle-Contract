@@ -1,0 +1,33 @@
+name: Links
+
+# Checks every link in the markdown files. Runs weekly, because external
+# pages rot without anyone touching this repo, and on pull requests that
+# change docs. Broken links fail the job.
+
+on:
+  schedule:
+    - cron: "23 4 * * 1" # Mondays 04:23 UTC
+  pull_request:
+    paths:
+      - "**/*.md"
+      - "lychee.toml"
+      - ".github/workflows/links.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  links:
+    name: lychee
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check links
+        uses: lycheeverse/lychee-action@v2
+        with:
+          args: --config lychee.toml --no-progress '**/*.md'
+          fail: true
+        env:
+          # Raises the GitHub API rate limit for links to github.com.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

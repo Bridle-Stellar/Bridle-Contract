@@ -100,6 +100,10 @@
 //! deliberately simple so that migration stays possible.
 
 #![no_std]
+// The API docs are built with `--document-private-items`, so links from
+// public items (including the specs `#[contractimpl]` generates) to the
+// private modules resolve and render.
+#![allow(rustdoc::private_intra_doc_links)]
 
 mod errors;
 mod events;
@@ -246,7 +250,7 @@ impl BridleContract {
         eval.outcome
     }
 
-    /// Dry run of [`Self::check_and_record_spend`]: returns the exact
+    /// Dry run of [`BridleContract::check_and_record_spend`]: returns the exact
     /// [`SpendOutcome`] that call would return right now for the same
     /// arguments, but writes nothing, emits no event, extends no TTL and
     /// requires no authorization. Both functions run the same internal
@@ -320,7 +324,7 @@ impl BridleContract {
         SpendStatus {
             period_start: state.period_start,
             spent_today: state.spent_today,
-            remaining_today: policy.daily_cap - state.spent_today,
+            remaining_today: remaining_budget(policy.daily_cap, state.spent_today),
             daily_cap: policy.daily_cap,
         }
     }
@@ -562,7 +566,7 @@ impl BridleContract {
     /// stays with the current owner — who can still call every owner-only
     /// function, including proposing a different `new_owner` or none at
     /// all by transferring to themselves — until `new_owner` calls
-    /// [`Self::accept_ownership`]. Two steps rather than one so a
+    /// [`BridleContract::accept_ownership`]. Two steps rather than one so a
     /// mistyped or unreachable address can't accidentally lock the
     /// contract's policy controls forever.
     ///
@@ -572,7 +576,7 @@ impl BridleContract {
     /// there indefinitely, and if the proposed key later leaked, whoever
     /// held it could take over the contract. Proposing again replaces any
     /// earlier proposal and restarts the clock; the owner can also withdraw
-    /// it with [`Self::cancel_ownership_transfer`].
+    /// it with [`BridleContract::cancel_ownership_transfer`].
     ///
     /// # Panics
     /// - If not called with the current owner's authorization.
@@ -699,7 +703,7 @@ fn evaluate_spend(
     let outcome = match (reason, spent_after) {
         (None, Some(spent_today)) => SpendOutcome::Approved(SpendReceipt {
             spent_today,
-            remaining_today: policy.daily_cap - spent_today,
+            remaining_today: remaining_budget(policy.daily_cap, spent_today),
         }),
         (Some(reason), _) => SpendOutcome::Rejected(reason),
         // Unreachable: `spent_after == None` always yields a reason above.

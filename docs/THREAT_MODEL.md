@@ -100,6 +100,12 @@ first. Closing that gap for real means enforcing the policy inside the
 wallet itself, for example as an OpenZeppelin smart-account policy (see
 [OZ_POLICY_DESIGN.md](OZ_POLICY_DESIGN.md)).
 
+### Reentrancy and external calls (verified)
+
+- **No external calls.** The contract code in [`src/lib.rs`](../src/lib.rs), [`src/storage.rs`](../src/storage.rs), [`src/policy.rs`](../src/policy.rs), and [`src/events.rs`](../src/events.rs) contains no cross-contract invocation (`invoke_contract` / token client / callback). It only uses Soroban host primitives (`require_auth`, instance storage, ledger reads, TTL extension, events). The governed `token` [`Address`](../src/lib.rs) is compared for policy checks only; the contract never calls it.
+- **Why reentrancy is not an issue.** Because no external contract receives control, there is no reentrant path back into Bridle during `check_and_record_spend` or owner operations.
+- **If an external call is added later**, the same PR must update this section and apply checks-effects-interactions: perform auth/policy checks and persist state before the call, treat the callee as able to reenter with any stale signed authorization, check the call result, add an explicit reentrancy guard for state-changing paths, and add tests for the reentrant case.
+
 ## 5. Attack scenarios
 
 Each row assumes the attacker has exactly what the first column says.

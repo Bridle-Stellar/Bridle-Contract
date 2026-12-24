@@ -1,0 +1,13 @@
+# Baseline for the cost regression gate (cost_regression in src/cost_report.rs).
+# One row per measured call: worst-case spend, and the worst-case allowlist add
+# below the list limits. Values are from env.cost_estimate() against the release
+# wasm, copied from the tables in docs/COSTS.md (measured 2026-12-04, v0.2.0
+# code, Rust 1.99.0). Refresh as described in docs/COSTS.md.
+# allowlist,agents,call,instructions,mem_bytes,write_bytes
+1,1,spend,757503,1261926,796
+1,1,add,641431,1260464,900
+10,5,spend,963673,1289488,1892
+10,5,add,846427,1287214,1996
+25,5,spend,1295369,1330438,3452
+25,5,add,1175082,1327264,3556
+50,10,spend,1855096,1402428,6252

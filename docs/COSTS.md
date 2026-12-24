@@ -89,6 +89,36 @@ bounded code.
 | 200 | 20 | spend | 5,175,470 | 1,819,408 | 22,252 |
 | 400 | 20 | spend | 9,580,362 | 2,365,408 | 43,052 |
 
+## Regression gate
+
+CI runs the same measurement against a committed baseline and fails when
+the contract gets more expensive. The `cost regression` job in
+`.github/workflows/ci.yml` builds the release wasm and runs:
+
+```bash
+cargo build --target wasm32v1-none --release
+cargo test --release cost_regression -- --ignored --nocapture
+```
+
+`cost_regression` (in `src/cost_report.rs`) reads
+[`cost-baseline.csv`](cost-baseline.csv), measures each row, and fails if
+instructions, memory bytes or write bytes exceed the baseline by more than
+the tolerance. The baseline is a plain CSV, not the tables in this file,
+so nothing is scraped from prose.
+
+- **Tolerance:** `COST_TOLERANCE_PERCENT`, default 5. In CI it comes from
+  the repository variable `COST_TOLERANCE_PERCENT` when one is set. A
+  small tolerance absorbs differences between compiler releases; a larger
+  jump is a real change.
+- **Refreshing the baseline:** after an intended change, run
+  `cargo test --release cost_report -- --ignored --nocapture`, copy the
+  `instructions`, `mem bytes` and `write bytes` columns into
+  `docs/cost-baseline.csv` (one line per row, same order), update the
+  tables above, and say why in the PR. The `fee` column is not part of the
+  gate.
+- **Improvements** pass. Refresh the baseline to lock them in.
+- The initial baseline is the v0.2.0 measurement recorded above.
+
 ## Why 50 and 10
 
 Network limits, read from testnet with `stellar network settings --network

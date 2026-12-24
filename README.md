@@ -7,6 +7,7 @@ See the [GLOSSARY.md](docs/GLOSSARY.md) for definitions of key terms.
 If you're new to Soroban and want to see how to approve and block spends, follow this tutorial to get started quickly.
 
 [![CI](https://github.com/Bridle-Stellar/Bridle-Contract/actions/workflows/ci.yml/badge.svg)](https://github.com/Bridle-Stellar/Bridle-Contract/actions/workflows/ci.yml)
+[![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FBridle-Stellar%2FBridle-Contract%2Fbadges%2Fcoverage.json)](https://github.com/Bridle-Stellar/Bridle-Contract/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Testnet](https://img.shields.io/badge/testnet-deployed-brightgreen.svg)](docs/DEPLOYMENTS.md)
 [![Status](https://img.shields.io/badge/status-testnet%20only%2C%20unaudited-orange.svg)](docs/THREAT_MODEL.md)
@@ -77,6 +78,12 @@ sequenceDiagram
    ```
    This command will attempt to reject a spend of 10 units to the specified recipient.
 5. **Check the results**: After running these commands, check the output to see the results of your transactions.
+
+Need funded testnet accounts first? See the
+[testnet account and faucet walkthrough](docs/TESTNET_ACCOUNTS.md). For a
+full setup recipe, see the [CLI cookbook](docs/COOKBOOK.md), and to read a
+result on an explorer, see
+[Reading a Bridle transaction](docs/READING_A_TRANSACTION.md).
 
 AI agents are starting to pay for things on their own: API calls, data,
 compute, often through pay-per-request protocols like x402. Giving an
@@ -317,15 +324,24 @@ testnet example — see [docs/EVENTS.md](docs/EVENTS.md).
 ## Non-goals
 
 - No UI or dashboard (see [Bridle Frontend](https://github.com/Bridle-Stellar/Bridle-Frontend)).
+  *Reason:* the contract enforces policy; presentation lives in a separate
+  repo. *Revisit if:* the Frontend repo is retired.
 - No relayer/backend service beyond what's needed to exercise the
   contract in tests (see [Bridle Backend](https://github.com/Bridle-Stellar/Bridle-Backend)).
+  *Reason:* off-chain services have a different release and security
+  surface than the contract. *Revisit if:* the Backend repo is retired.
 - No token custody: this contract only *authorizes* — it never holds or
   moves tokens. The relayer performs the actual SEP-41 transfer via the
   standard Soroban token contract once `check_and_record_spend` returns
-  `Approved`.
+  `Approved`. *Reason:* holding funds would enlarge the attack surface of
+  a policy contract. *Revisit if:* an audit concludes in-contract custody
+  is needed for a feature that cannot work otherwise.
 - No multi-owner or organization-hierarchy support in v1 — one owner, a
   small fixed set of agents. Storage is laid out so this could extend
   later without a breaking migration, but it isn't built now.
+  *Reason:* a single owner keeps the auth model small enough to audit.
+  *Revisit if:* users need shared control (for example multisig teams)
+  that a multisig owner account cannot provide.
 
 ## Build & test
 
@@ -356,23 +372,12 @@ cargo build --target wasm32v1-none --release
 The optimized artifact lands at
 `target/wasm32v1-none/release/bridle_contract.wasm`.
 
-### Shortcuts with `just`
+Build and open the API docs (every module, including private ones,
+with its summary). CI builds them with warnings denied:
 
-If you have [`just`](https://github.com/casey/just) installed, the
-[`justfile`](justfile) wraps the commands above and the ones CI runs. It is
-optional: nothing in the build depends on it.
-
-| Command | Does |
-|---|---|
-| `just` | List the recipes |
-| `just build` | `cargo build` |
-| `just test` | `cargo test` |
-| `just lint` | `cargo fmt --check` and `cargo clippy -D warnings` |
-| `just fmt` | `cargo fmt --all` |
-| `just wasm` | Build the release wasm |
-| `just doc` | Build and open the rustdoc |
-| `just cost-report` | Worst-case resource costs, see [docs/COSTS.md](docs/COSTS.md) |
-| `just ci` | Lint, test and wasm build, as CI does |
+```bash
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items --open
+```
 
 ## Deploy to Testnet
 
@@ -394,6 +399,8 @@ stellar contract deploy \
   --network testnet
 # -> prints the deployed contract's C... address; use it as CONTRACT_ID below.
 ```
+
+Hitting an error? See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
 ## Example CLI invocations
 
@@ -444,6 +451,9 @@ stellar contract invoke --id $CONTRACT_ID --source new_owner --network testnet -
 
 ## Project layout
 
+The [documentation index](docs/README.md) lists every document in `docs/`
+with a one-line description and its audience.
+
 ```
 Cargo.toml
 src/
@@ -456,6 +466,7 @@ src/
   test_props.rs  seeded randomized invariant tests
   cost_report.rs worst-case resource report (ignored by default)
 docs/
+  README.md       index of every document below and who it is for
   INTERFACE.md    exact ScVal encoding of returns, events, errors
   THREAT_MODEL.md actors, trust boundaries, STRIDE, enforced vs recorded
   AUDIT_READINESS.md scope, invariants, limitations, Audit Bank checklist

@@ -1,0 +1,20 @@
+# Code ownership for Bridle-Contract.
+#
+# GitHub requests a review from these owners on every PR that touches the
+# matching paths. This file has no effect on its own: it only changes who
+# gets asked to review. It enforces nothing unless a maintainer turns on
+# "Require review from Code Owners" in the branch protection rules for
+# `main` — and even then it only adds a required reviewer, it doesn't
+# grant or remove anyone's merge rights.
+
+# Contract source — auth, ownership, spend path, storage.
+/src/ @aishaahmed3470-arch
+
+# Documentation — interface reference, threat model, runbooks.
+/docs/ @aishaahmed3470-arch
+
+# CI — workflows that gate every PR and the release pipeline.
+/.github/workflows/ @aishaahmed3470-arch
+
+# This file itself, so ownership routing can't be silently widened.
+/.github/CODEOWNERS @aishaahmed3470-arch

@@ -1,91 +1,183 @@
 //! Bridle Contract - Rule validation with explicit RejectReason ordering
 //!
-//! When multiple rules fail at once, the RejectReason returned matters to dashboards.
-//! The order is documented in docs/INTERFACE.md and enforced in this module.
+//! On-chain policy-enforcement layer for Bridle. Bridle lets a human
+//! ("the owner") set spending guardrails for an autonomous AI agent's
+//! Stellar wallet; this contract is the source of truth for those
+//! guardrails. A separate off-chain relayer (not part of this repo) calls
+//! [`BridleContract::check_and_record_spend`] before forwarding any agent
+//! payment, and must not forward a payment this contract declined.
+//!
+//! Think of it as a programmable allowance: the owner sets a daily cap, a
+//! per-call maximum, and a merchant allowlist; the contract decides every
+//! spend request against them and records the result, with no code path
+//! that lets the agent or a relayer change the rules or get an approval
+//! past them.
+//!
+//! This contract holds no funds. The payment is a separate SEP-41
+//! transfer that the relayer submits after an `Approved` result, so the
+//! decision only stops payments whose path asks this contract first. See
+//! `docs/THREAT_MODEL.md`, "What is enforced vs what is recorded".
+//!
+//! ## Auth model (read this before integrating)
+//!
+//! There are two identities involved in a spend: the **relayer**, an
+//! off-chain service that submits the Stellar transaction and pays its
+//! fee, and the **agent**, the AI system whose spending is being guarded.
+//! The question this contract has to answer is: whose authorization is
+//! sufficient to approve a spend?
+//!
+//! **Decision: the agent's own key authorizes every spend, via Soroban's
+//! native authorization framework — not the relayer's identity.**
+//! `check_and_record_spend` calls `agent.require_auth()`. Soroban's auth
+//! framework binds a signed authorization entry to the *exact* invocation
+//! it was signed for — this contract, this function, these exact
+//! arguments (destination, token, amount) — so a valid authorization here
+//! is cryptographic proof that the agent itself requested precisely this
+//! spend. The relayer submits the transaction and supplies that
+//! authorization entry, but it cannot fabricate one, alter its arguments,
+//! or reuse it for a different spend. **This means a compromised relayer
+//! cannot approve a spend the agent never signed off on** — the whole
+//! point of putting this guardrail on-chain instead of purely in the
+//! relayer's backend.
+//!
+//! What the relayer's identity *is* trusted for: submitting the
+//! transaction, and by implication which agent+destination+token+amount
+//! it chooses to construct and ask the agent to sign in the first place.
+//! It cannot get an approval past the owner's caps, allowlist, or kill
+//! switch, because those are checked here regardless of who submits the
+//! call. It *can* submit an agent-signed transfer without asking this
+//! contract, and a stolen agent key can sign transfers directly; neither
+//! touches this contract, so neither is prevented by it (threat model
+//! scenarios S1 and S2).
+//!
+//! We did not need to simplify this to a "v1 trusts the relayer" model —
+//! requiring `agent.require_auth()` is the standard, idiomatic way to
+//! authorize a Soroban contract call and costs nothing extra to implement
+//! correctly, so there is no weaker fallback documented here.
+//!
+//! ## Why declined spends don't revert
+//!
+//! `check_and_record_spend` never panics or returns a contract error for
+//! a policy decision (kill switch, allowlist, caps) — seeing "your spend
+//! was rejected because X" is a normal, expected outcome that the
+//! relayer and dashboard need recorded as history, not an exceptional
+//! failure. If a policy rejection instead reverted the transaction,
+//! Soroban would roll back the whole call — on most RPC configurations
+//! that also discards the very events this function exists to produce,
+//! leaving no on-chain trace of the attempt. So a declined request still
+//! completes successfully and emits a `spend_rejected` event describing
+//! why; the relayer reads the returned [`policy::SpendOutcome`] and must
+//! not forward payment when it's `Rejected`.
+//!
+//! The one thing that *does* still hard-fail the transaction is
+//! `agent.require_auth()` itself: an invocation lacking a valid signed
+//! authorization from the named agent traps immediately. That's not a
+//! policy decision to log, it's a missing signature — the same as any
+//! other unauthorized Soroban call.
+//!
+//! ## Relationship to OpenZeppelin's `stellar-accounts`
+//!
+//! OpenZeppelin's Stellar contracts (`stellar-accounts`) ship a spending
+//! limit *policy* module, and we evaluated it before writing this
+//! contract, per the project's own guidance to build on solid primitives
+//! rather than reimplement them. We chose not to depend on it:
+//!
+//! - It's a plug-in for OpenZeppelin's own smart-account /
+//!   context-rule / verifier framework (multisig, WebAuthn, etc.) —
+//!   adopting it means adopting that whole account architecture, not
+//!   just a spend-limit check, for a contract that just needs a single
+//!   owner and a small agent set.
+//! - Its limit is a rolling ledger-window total, not a calendar-day cap,
+//!   and it has no per-call max or kill switch. (OpenZeppelin has since
+//!   added a separate `recipient_guard` policy for recipient allowlists.)
+//!
+//! What we *did* take from it: the pattern of tracking a running spend
+//! total against a window and lazily rolling it over on read, rather than
+//! needing a scheduled/cron-style reset. See [`policy::effective_spend_state`].
+//! A future version could go the other direction and expose Bridle's
+//! checks as a policy plugin *for* an OpenZeppelin smart account, if
+//! multisig ownership becomes a goal — the storage layout here was kept
+//! deliberately simple so that migration stays possible.
 
-mod test_props;
+#![no_std]
+// The API docs are built with `--document-private-items`, so links from
+// public items (including the specs `#[contractimpl]` generates) to the
+// private modules resolve and render.
+#![allow(rustdoc::private_intra_doc_links)]
 
-/// The reason a request was rejected.
-///
-/// When several rules fail at once, which RejectReason is returned matters to dashboards.
-/// The order is explicit and documented in docs/INTERFACE.md:
-/// 1. InvalidSignature
-/// 2. InsufficientFunds
-/// 3. RateLimitExceeded
-/// 4. InvalidParameters
-/// 5. Unauthorized
-/// 6. Expired
-/// 7. Conflict
-/// 8. InternalError
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum RejectReason {
-    /// The transaction signature is invalid
-    InvalidSignature,
-    /// The account lacks sufficient funds for the requested operation
-    InsufficientFunds,
-    /// The request exceeds the allowed rate limit
-    RateLimitExceeded,
-    /// One or more parameters are invalid
-    InvalidParameters,
-    /// The caller lacks authorization for this operation
-    Unauthorized,
-    /// The request has expired
-    Expired,
-    /// A conflict with existing state
-    Conflict,
-    /// An internal system error occurred
-    InternalError,
-}
+mod errors;
+mod events;
+mod policy;
+mod storage;
 
-/// Represents a request to be validated
-#[derive(Debug, Clone, Default)]
-pub struct Request {
-    pub signature_valid: bool,
-    pub balance: u64,
-    pub required_funds: u64,
-    pub rate_limit_remaining: u64,
-    pub params_valid: bool,
-    pub authorized: bool,
-    pub not_expired: bool,
-    pub state_conflict: bool,
-    pub internal_error: bool,
-}
+use soroban_sdk::{contract, contractimpl, panic_with_error, Address, Env, String, Symbol, Vec};
 
-/// Represents a successful response
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Response;
+/// Interface revision reported by `supported_interface`. See its docs.
+pub const INTERFACE_VERSION: u32 = 2;
 
-/// Validates a request against all rules.
-///
-/// Returns Ok(Response) if all rules pass.
-/// Returns Err(RejectReason) with the FIRST failing rule according to the explicit order.
-///
-/// The order is:
-/// 1. InvalidSignature - The transaction signature is invalid
-/// 2. InsufficientFunds - The account lacks sufficient funds
-/// 3. RateLimitExceeded - The request exceeds the allowed rate limit
-/// 4. InvalidParameters - One or more parameters are invalid
-/// 5. Unauthorized - The caller lacks authorization
-/// 6. Expired - The request has expired
-/// 7. Conflict - A conflict with existing state
-/// 8. InternalError - An internal system error occurred
-///
-/// # Examples
-///
-/// ```
-/// use bridle_contract::{Request, validate_request, RejectReason};
-///
-/// let mut req = Request::default();
-/// req.signature_valid = false;
-///
-/// let result = validate_request(&req);
-/// assert_eq!(result, Err(RejectReason::InvalidSignature));
-/// ```
-pub fn validate_request(request: &Request) -> Result<Response, RejectReason> {
-    // Check rules in explicit order - this order matters for dashboard consistency
-    // 1. InvalidSignature
-    if !request.signature_valid {
-        return Err(RejectReason::InvalidSignature);
+use errors::Error;
+use policy::{
+    day_start, effective_spend_state, PolicySnapshot, RejectReason, SpendOutcome, SpendReceipt,
+    SpendStatus,
+};
+use storage::{AllowlistEntry, PendingOwnership, Policy, SpendState};
+
+#[contract]
+pub struct BridleContract;
+
+#[contractimpl]
+impl BridleContract {
+    /// One-time setup. Registers `owner`, one initial `agent`, and the
+    /// starting policy (governed `token`, `daily_cap`, `per_call_max`).
+    /// The kill switch starts off and the allowlist starts empty — the
+    /// owner must explicitly approve destinations before the agent can
+    /// spend anywhere.
+    ///
+    /// Requires `owner`'s authorization, so the address that ends up
+    /// controlling policy is always the one that actually asked to
+    /// initialize the contract, not whichever address happened to submit
+    /// the transaction.
+    ///
+    /// # Panics
+    /// - If the contract has already been initialized ([`Error::AlreadyInitialized`]).
+    /// - If `daily_cap` or `per_call_max` is not positive ([`Error::NonPositiveAmount`]).
+    pub fn initialize(
+        env: Env,
+        owner: Address,
+        agent: Address,
+        token: Address,
+        daily_cap: i128,
+        per_call_max: i128,
+    ) {
+        if env.storage().instance().has(&storage::DataKey::Owner) {
+            panic_with_error!(&env, Error::AlreadyInitialized);
+        }
+        owner.require_auth();
+        storage::bump(&env);
+        require_positive(&env, daily_cap);
+        require_positive(&env, per_call_max);
+
+        storage::set_owner(&env, &owner);
+        let mut agents = Vec::new(&env);
+        agents.push_back(agent);
+        storage::set_agents(&env, &agents);
+        storage::set_policy(
+            &env,
+            &Policy {
+                token,
+                daily_cap,
+                per_call_max,
+                kill_switch: false,
+            },
+        );
+        storage::set_allowlist(&env, &Vec::new(&env));
+        storage::set_spend_state(
+            &env,
+            &SpendState {
+                period_start: day_start(env.ledger().timestamp()),
+                spent_today: 0,
+            },
+        );
     }
 
     // 2. InsufficientFunds
@@ -93,9 +185,417 @@ pub fn validate_request(request: &Request) -> Result<Response, RejectReason> {
         return Err(RejectReason::InsufficientFunds);
     }
 
-    // 3. RateLimitExceeded
-    if request.rate_limit_remaining == 0 {
-        return Err(RejectReason::RateLimitExceeded);
+    /// Evaluate a spend request from `agent` to `destination` for `amount`
+    /// of `token`, and record it if approved. This is the only function
+    /// in the contract that can advance the daily spend counter — there
+    /// is deliberately no other way to touch it, so the counter can never
+    /// drift from what was actually approved here.
+    ///
+    /// Requires `agent.require_auth()`: the transaction must carry a
+    /// signed authorization from `agent` for this exact call (same
+    /// contract, same function, same `destination`/`token`/`amount`) —
+    /// see the module-level "Auth model" docs. This traps immediately if
+    /// missing; it is not a policy outcome and is not reflected in the
+    /// returned [`SpendOutcome`].
+    ///
+    /// Checks are evaluated in this order, and the first one that fails
+    /// determines the rejection reason reported in the event and return
+    /// value:
+    /// 1. `amount` is positive ([`RejectReason::InvalidAmount`]).
+    /// 2. `agent` is in the registered agent set ([`RejectReason::UnknownAgent`]).
+    /// 3. The kill switch is off ([`RejectReason::KillSwitchActive`]).
+    /// 4. `token` matches the policy's governed token ([`RejectReason::WrongToken`]).
+    /// 5. `destination` is on the allowlist ([`RejectReason::DestinationNotAllowed`]).
+    /// 6. `amount` does not exceed the per-call max ([`RejectReason::ExceedsPerCallMax`]).
+    /// 7. `amount` does not push today's cumulative spend over the daily cap
+    ///    ([`RejectReason::ExceedsDailyCap`]).
+    ///
+    /// A rejection at any step still completes the transaction
+    /// successfully and emits a `spend_rejected` event — see the
+    /// module-level docs on why. **The relayer must treat
+    /// `SpendOutcome::Rejected` as a hard "do not forward this payment"
+    /// signal**; this contract has no custody of funds and cannot stop
+    /// the relayer from moving them anyway, it can only refuse to
+    /// authorize.
+    pub fn check_and_record_spend(
+        env: Env,
+        agent: Address,
+        destination: Address,
+        token: Address,
+        amount: i128,
+    ) -> SpendOutcome {
+        storage::require_initialized(&env);
+        agent.require_auth();
+        // Bump on every spend attempt, approved or not: a rejected spend
+        // is still activity, and it keeps the guardrails reachable.
+        storage::bump(&env);
+
+        let eval = evaluate_spend(&env, &agent, &destination, &token, amount);
+        match eval.outcome {
+            SpendOutcome::Rejected(reason) => {
+                events::spend_rejected(&env, &agent, &destination, &token, amount, reason);
+            }
+            SpendOutcome::Approved(ref receipt) => {
+                storage::set_spend_state(
+                    &env,
+                    &SpendState {
+                        period_start: eval.period_start,
+                        spent_today: receipt.spent_today,
+                    },
+                );
+                events::spend_approved(&env, &agent, &destination, &token, amount, receipt);
+            }
+        }
+        eval.outcome
+    }
+
+    /// Dry run of [`BridleContract::check_and_record_spend`]: returns the exact
+    /// [`SpendOutcome`] that call would return right now for the same
+    /// arguments, but writes nothing, emits no event, extends no TTL and
+    /// requires no authorization. Both functions run the same internal
+    /// rule function, so they cannot disagree.
+    ///
+    /// Use it to show "would this be approved?" in a dashboard or SDK
+    /// before asking the agent to sign. It is advisory only: the real
+    /// decision is the one `check_and_record_spend` makes when the signed
+    /// transaction lands, and policy or today's spend can change in
+    /// between. It also does not check that `agent` can produce a valid
+    /// signature; only the real call does that.
+    ///
+    /// # Panics
+    /// - If the contract has not been initialized ([`Error::NotInitialized`]).
+    pub fn preview_spend(
+        env: Env,
+        agent: Address,
+        destination: Address,
+        token: Address,
+        amount: i128,
+    ) -> SpendOutcome {
+        storage::require_initialized(&env);
+        evaluate_spend(&env, &agent, &destination, &token, amount).outcome
+    }
+
+    // ---------------------------------------------------------------
+    // Public reads — no auth required; a dashboard needs to display
+    // these without holding any key.
+    // ---------------------------------------------------------------
+
+    /// Full policy snapshot: owner, registered agents, governed token,
+    /// caps, kill-switch state, and the allowlist. One read for a
+    /// dashboard to render the current guardrails.
+    pub fn get_policy(env: Env) -> PolicySnapshot {
+        storage::require_initialized(&env);
+        let policy = storage::get_policy(&env);
+        PolicySnapshot {
+            owner: storage::get_owner(&env),
+            agents: storage::get_agents(&env),
+            token: policy.token,
+            daily_cap: policy.daily_cap,
+            per_call_max: policy.per_call_max,
+            kill_switch: policy.kill_switch,
+            allowlist: storage::get_allowlist(&env),
+        }
+    }
+
+    /// Whether `address` is currently a registered agent. A cheaper check
+    /// than [`Self::get_policy`] for clients that only need membership:
+    /// it reads the agent set and nothing else. Read-only: it writes no
+    /// storage, extends no TTL and emits no event. An agent removed with
+    /// [`Self::remove_agent`] reports `false` from the next ledger on.
+    ///
+    /// # Panics
+    /// - If the contract is not initialized ([`Error::NotInitialized`]).
+    pub fn is_agent(env: Env, address: Address) -> bool {
+        storage::require_initialized(&env);
+        storage::get_agents(&env).contains(&address)
+    }
+
+    /// Current calendar day's cumulative spend and remaining budget.
+    /// Computed on the fly against the ledger's current timestamp — if
+    /// the stored counter belongs to a previous day, this reports a
+    /// fresh day (spent = 0) without needing anyone to have called
+    /// `check_and_record_spend` yet today to "trigger" the reset.
+    pub fn get_spend_status(env: Env) -> SpendStatus {
+        storage::require_initialized(&env);
+        let policy = storage::get_policy(&env);
+        let now = env.ledger().timestamp();
+        let state = effective_spend_state(now, &storage::get_spend_state(&env));
+        SpendStatus {
+            period_start: state.period_start,
+            spent_today: state.spent_today,
+            remaining_today: remaining_budget(policy.daily_cap, state.spent_today),
+            daily_cap: policy.daily_cap,
+        }
+    }
+
+    /// The crate version this wasm was built from, e.g. `"0.2.0"`. Taken
+    /// from `Cargo.toml` at compile time.
+    pub fn version(env: Env) -> String {
+        String::from_str(&env, env!("CARGO_PKG_VERSION"))
+    }
+
+    /// The on-chain interface revision, as a plain integer. Off-chain code
+    /// (Backend, SDK, Frontend) should compare this against the revision
+    /// it was written for before building or signing transactions.
+    ///
+    /// It is bumped only when a function signature, `#[contracttype]`,
+    /// event shape or error code changes, so a patch release that keeps
+    /// the interface keeps the number. `1` was v0.1.0 (which had no such
+    /// function: a missing function means revision 1); `2` is v0.2.0.
+    pub fn supported_interface(_env: Env) -> u32 {
+        INTERFACE_VERSION
+    }
+
+    // ---------------------------------------------------------------
+    // Liveness — no auth required.
+    // ---------------------------------------------------------------
+
+    /// Extend the contract instance's and code's TTL to the full
+    /// [`storage::INSTANCE_EXTEND_TO`] (30 days of ledgers). Requires no
+    /// authorization and changes no policy state, so anyone (the owner,
+    /// the relayer, or a scheduled keeper job) can call it to keep the
+    /// guardrails from being archived during a quiet period. The caller
+    /// pays the rent for the extension.
+    ///
+    /// Every state-changing function already extends the TTL once it has
+    /// fallen below [`storage::INSTANCE_BUMP_THRESHOLD`], so a contract in
+    /// regular use doesn't need this; it exists for long idle periods.
+    ///
+    /// # Panics
+    /// - If the contract has not been initialized ([`Error::NotInitialized`]).
+    pub fn extend_ttl(env: Env) {
+        storage::require_initialized(&env);
+        storage::bump_full(&env);
+    }
+
+    // ---------------------------------------------------------------
+    // Owner-only management. Every one of these calls `require_auth()`
+    // on the address currently stored as owner — not on a parameter the
+    // caller supplies — so possessing any other key (including an
+    // agent's) can never satisfy it.
+    // ---------------------------------------------------------------
+
+    /// Set a new daily spend cap, in the policy's governed token's
+    /// smallest unit. Takes effect immediately, including for spends
+    /// already recorded today (if today's spend already exceeds the new,
+    /// lower cap, further spends today are rejected until the next day
+    /// rolls over — this does not retroactively fail anything already
+    /// approved).
+    ///
+    /// # Panics
+    /// - If not called with the owner's authorization.
+    /// - If `new_cap` is not positive ([`Error::NonPositiveAmount`]).
+    pub fn update_daily_cap(env: Env, new_cap: i128) {
+        let owner = storage::get_owner(&env);
+        owner.require_auth();
+        storage::bump(&env);
+        require_positive(&env, new_cap);
+
+        let mut policy = storage::get_policy(&env);
+        policy.daily_cap = new_cap;
+        storage::set_policy(&env, &policy);
+        events::daily_cap_updated(&env, new_cap);
+    }
+
+    /// Set a new per-call maximum, in the policy's governed token's
+    /// smallest unit.
+    ///
+    /// # Panics
+    /// - If not called with the owner's authorization.
+    /// - If `new_max` is not positive ([`Error::NonPositiveAmount`]).
+    pub fn update_per_call_max(env: Env, new_max: i128) {
+        let owner = storage::get_owner(&env);
+        owner.require_auth();
+        storage::bump(&env);
+        require_positive(&env, new_max);
+
+        let mut policy = storage::get_policy(&env);
+        policy.per_call_max = new_max;
+        storage::set_policy(&env, &policy);
+        events::per_call_max_updated(&env, new_max);
+    }
+
+    /// Approve a destination address, tagging it with `category` (e.g.
+    /// `"compute"`, `"data"`, `"api"`). The category is **reserved, not
+    /// enforced in v0.x** (see [`storage::AllowlistEntry`]). It is recorded
+    /// now so category-based rules can be added later without re-tagging
+    /// every existing entry.
+    ///
+    /// # Panics
+    /// - If not called with the owner's authorization.
+    /// - If `destination` is already on the allowlist ([`Error::DestinationAlreadyAllowed`]).
+    pub fn add_allowlist_entry(env: Env, destination: Address, category: Symbol) {
+        let owner = storage::get_owner(&env);
+        owner.require_auth();
+        storage::bump(&env);
+
+        let mut allowlist = storage::get_allowlist(&env);
+        push_allowlist_entry(&env, &mut allowlist, &destination, &category);
+        storage::set_allowlist(&env, &allowlist);
+        events::allowlist_entry_added(&env, &destination, &category);
+    }
+
+    /// Approve several destinations in one transaction. Each entry is
+    /// checked exactly as [`Self::add_allowlist_entry`] would check it,
+    /// including against earlier entries in the same batch. The batch is
+    /// all-or-nothing: any failing entry reverts the whole call, so the
+    /// allowlist is unchanged and no events are emitted. On success one
+    /// `allowlist_entry_added` event is emitted per entry, in order.
+    ///
+    /// # Panics
+    /// - If not called with the owner's authorization.
+    /// - If any destination is already allowed, or appears twice in
+    ///   `entries` ([`Error::DestinationAlreadyAllowed`]).
+    /// - If the batch would take the allowlist past
+    ///   [`storage::MAX_ALLOWLIST_ENTRIES`] ([`Error::AllowlistFull`]).
+    pub fn add_allowlist_entries(env: Env, entries: Vec<AllowlistEntry>) {
+        let owner = storage::get_owner(&env);
+        owner.require_auth();
+        storage::bump(&env);
+
+        let mut allowlist = storage::get_allowlist(&env);
+        for entry in entries.iter() {
+            push_allowlist_entry(&env, &mut allowlist, &entry.destination, &entry.category);
+        }
+        storage::set_allowlist(&env, &allowlist);
+        for entry in entries.iter() {
+            events::allowlist_entry_added(&env, &entry.destination, &entry.category);
+        }
+    }
+
+    /// Remove a destination from the allowlist. Spends already recorded
+    /// against it are untouched; only future spend attempts are affected.
+    ///
+    /// # Panics
+    /// - If not called with the owner's authorization.
+    /// - If `destination` is not on the allowlist ([`Error::DestinationNotFound`]).
+    pub fn remove_allowlist_entry(env: Env, destination: Address) {
+        let owner = storage::get_owner(&env);
+        owner.require_auth();
+        storage::bump(&env);
+
+        let allowlist = storage::get_allowlist(&env);
+        let index = allowlist.iter().position(|e| e.destination == destination);
+        match index {
+            Some(i) => {
+                let mut allowlist = allowlist;
+                allowlist.remove(i as u32);
+                storage::set_allowlist(&env, &allowlist);
+                events::allowlist_entry_removed(&env, &destination);
+            }
+            None => panic_with_error!(&env, Error::DestinationNotFound),
+        }
+    }
+
+    /// Register an additional address allowed to call
+    /// `check_and_record_spend`. See the module doc on `DataKey::Agents`
+    /// for why this is a small set rather than a single address.
+    ///
+    /// # Panics
+    /// - If not called with the owner's authorization.
+    /// - If `agent` is already registered ([`Error::AgentAlreadyRegistered`]).
+    pub fn add_agent(env: Env, agent: Address) {
+        let owner = storage::get_owner(&env);
+        owner.require_auth();
+        storage::bump(&env);
+
+        let mut agents = storage::get_agents(&env);
+        if agents.contains(&agent) {
+            panic_with_error!(&env, Error::AgentAlreadyRegistered);
+        }
+        if agents.len() >= storage::MAX_AGENTS {
+            panic_with_error!(&env, Error::AgentLimitReached);
+        }
+        agents.push_back(agent.clone());
+        storage::set_agents(&env, &agents);
+        events::agent_added(&env, &agent);
+    }
+
+    /// Deregister an agent address; it immediately loses the ability to
+    /// have spends approved (existing signed-but-unsubmitted
+    /// authorizations from it still fail the membership check on
+    /// submission, same as any other rejection path).
+    ///
+    /// # Panics
+    /// - If not called with the owner's authorization.
+    /// - If `agent` is not registered ([`Error::AgentNotFound`]).
+    /// - If `agent` is the only registered agent ([`Error::CannotRemoveLastAgent`]) —
+    ///   removing it would leave the contract unable to approve any spend
+    ///   at all, which is never what "revoke this one agent" means; flip
+    ///   the kill switch instead if the goal is to stop all spending.
+    pub fn remove_agent(env: Env, agent: Address) {
+        let owner = storage::get_owner(&env);
+        owner.require_auth();
+        storage::bump(&env);
+
+        let agents = storage::get_agents(&env);
+        if agents.len() <= 1 {
+            panic_with_error!(&env, Error::CannotRemoveLastAgent);
+        }
+        let index = agents.iter().position(|a| a == agent);
+        match index {
+            Some(i) => {
+                let mut agents = agents;
+                agents.remove(i as u32);
+                storage::set_agents(&env, &agents);
+                events::agent_removed(&env, &agent);
+            }
+            None => panic_with_error!(&env, Error::AgentNotFound),
+        }
+    }
+
+    /// Flip the kill switch. `true` instantly blocks every spend
+    /// regardless of caps or allowlist, taking effect on the very next
+    /// `check_and_record_spend` call — there is no grace period.
+    ///
+    /// # Panics
+    /// - If not called with the owner's authorization.
+    pub fn set_kill_switch(env: Env, active: bool) {
+        let owner = storage::get_owner(&env);
+        owner.require_auth();
+        storage::bump(&env);
+
+        let mut policy = storage::get_policy(&env);
+        policy.kill_switch = active;
+        storage::set_policy(&env, &policy);
+        events::kill_switch_toggled(&env, active);
+    }
+
+    /// Step 1 of ownership transfer: propose `new_owner`. Policy control
+    /// stays with the current owner — who can still call every owner-only
+    /// function, including proposing a different `new_owner` or none at
+    /// all by transferring to themselves — until `new_owner` calls
+    /// [`BridleContract::accept_ownership`]. Two steps rather than one so a
+    /// mistyped or unreachable address can't accidentally lock the
+    /// contract's policy controls forever.
+    ///
+    /// The proposal expires after
+    /// [`storage::OWNERSHIP_TRANSFER_EXPIRY_LEDGERS`] ledgers (about 7
+    /// days). A pending transfer that nobody claims would otherwise sit
+    /// there indefinitely, and if the proposed key later leaked, whoever
+    /// held it could take over the contract. Proposing again replaces any
+    /// earlier proposal and restarts the clock; the owner can also withdraw
+    /// it with [`BridleContract::cancel_ownership_transfer`].
+    ///
+    /// # Panics
+    /// - If not called with the current owner's authorization.
+    pub fn transfer_ownership(env: Env, new_owner: Address) {
+        let owner = storage::get_owner(&env);
+        owner.require_auth();
+        storage::bump(&env);
+
+        let expires_at_ledger = env
+            .ledger()
+            .sequence()
+            .saturating_add(storage::OWNERSHIP_TRANSFER_EXPIRY_LEDGERS);
+        storage::set_pending_owner(
+            &env,
+            &PendingOwnership {
+                new_owner: new_owner.clone(),
+                expires_at_ledger,
+            },
+        );
+        events::ownership_transfer_proposed(&env, &owner, &new_owner, expires_at_ledger);
     }
 
     // 4. InvalidParameters
@@ -188,14 +688,54 @@ pub struct Policy {
 
 /// Preview a spend to determine the outcome without executing.
 ///
-/// This function simulates a spend and returns the expected result.
-/// It should always produce the same result as `spend` for the same policy and request.
-pub fn preview_spend(policy: &Policy, request: &Request) -> Result<Response, RejectReason> {
-    validate_request(request)?;
+/// Checks run in this order and the first failure wins:
+/// `InvalidAmount`, `UnknownAgent`, `KillSwitchActive`, `WrongToken`,
+/// `DestinationNotAllowed`, `ExceedsPerCallMax`, `ExceedsDailyCap`.
+fn evaluate_spend(
+    env: &Env,
+    agent: &Address,
+    destination: &Address,
+    token: &Address,
+    amount: i128,
+) -> SpendEvaluation {
+    let policy = storage::get_policy(env);
+    let now = env.ledger().timestamp();
+    let state = effective_spend_state(now, &storage::get_spend_state(env));
 
-    // Additional policy checks
-    if request.required_funds > policy.max_spend {
-        return Err(RejectReason::InvalidParameters);
+    // `None` only if the sum overflows i128, which can only happen with
+    // absurd owner-set caps; treat it as over the cap rather than trap.
+    let spent_after = state.spent_today.checked_add(amount);
+
+    let reason = if amount <= 0 {
+        Some(RejectReason::InvalidAmount)
+    } else if !storage::get_agents(env).contains(agent) {
+        Some(RejectReason::UnknownAgent)
+    } else if policy.kill_switch {
+        Some(RejectReason::KillSwitchActive)
+    } else if *token != policy.token {
+        Some(RejectReason::WrongToken)
+    } else if !is_allowed(env, destination) {
+        Some(RejectReason::DestinationNotAllowed)
+    } else if amount > policy.per_call_max {
+        Some(RejectReason::ExceedsPerCallMax)
+    } else if spent_after.is_none_or(|s| s > policy.daily_cap) {
+        Some(RejectReason::ExceedsDailyCap)
+    } else {
+        None
+    };
+
+    let outcome = match (reason, spent_after) {
+        (None, Some(spent_today)) => SpendOutcome::Approved(SpendReceipt {
+            spent_today,
+            remaining_today: remaining_budget(policy.daily_cap, spent_today),
+        }),
+        (Some(reason), _) => SpendOutcome::Rejected(reason),
+        // Unreachable: `spent_after == None` always yields a reason above.
+        (None, None) => SpendOutcome::Rejected(RejectReason::ExceedsDailyCap),
+    };
+    SpendEvaluation {
+        outcome,
+        period_start: state.period_start,
     }
 
     if request.balance < policy.min_balance {

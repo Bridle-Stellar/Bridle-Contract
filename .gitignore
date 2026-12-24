@@ -1,2 +1,4 @@
 /target
-PR_CHANGES.md
+/test_snapshots
+.claude/scheduled_tasks.lock
+SESSION_CHANGES.md

@@ -1,6 +1,6 @@
-# On-chain interface reference
+# Bridle Contract Interface
 
-## Error Codes
+## RejectReason Order
 
 | Code | Name | Functions Raising It | Cause | Fix |
 |------|------|----------------------|-------|-----|

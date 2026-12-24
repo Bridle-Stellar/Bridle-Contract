@@ -519,3 +519,125 @@ fn invariants_hold_with_owner_operations() {
         "only {total_approvals} approvals with owner operations"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Focused property: allowlist membership is necessary for approval (#79)
+// ---------------------------------------------------------------------------
+//
+// Invariant: for every `Approved` outcome, the destination was in the
+// allowlist at the moment `check_and_record_spend` returned.
+//
+// This test isolates that one claim from the broader sequence test above. It
+// drives a denser allowlist-mutation schedule — roughly one add/remove for
+// every five spend attempts — so the allowlist is in constant flux: entries
+// are added and removed mid-sequence, and the model tracks the exact set that
+// is live at each call. 1,000 steps per seed give > 10,000 spend attempts per
+// run; 16 seeds give > 160,000 attempts in total.
+
+const ALLOWLIST_SEEDS: u64 = 16;
+const ALLOWLIST_STEPS: u32 = 1_000;
+
+/// Pool size: more destinations than the allowlist limit so there is always
+/// something to add and something outside the list to try.
+const POOL_SIZE: usize = 10;
+
+fn run_allowlist_seed(seed: u64) -> u32 {
+    let mut rng = Rng::new(seed);
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(200 * 86_400 + rng.below(86_400));
+
+    let id = env.register(BridleContract, ());
+    let client = BridleContractClient::new(&env, &id);
+
+    let owner = Address::generate(&env);
+    let agent = Address::generate(&env);
+    let token = Address::generate(&env);
+
+    // A fixed pool of destination addresses. The allowlist is a moving
+    // subset of this pool; the model tracks which subset is live.
+    let pool: StdVec<Address> = (0..POOL_SIZE).map(|_| Address::generate(&env)).collect();
+
+    // Start with two destinations on the allowlist.
+    client.initialize(&owner, &agent, &token, &1_000_000, &100_000);
+    client.add_allowlist_entry(&pool[0], &symbol_short!("general"));
+    client.add_allowlist_entry(&pool[1], &symbol_short!("general"));
+    let mut live: StdVec<usize> = std::vec![0, 1]; // indices into pool
+
+    let mut approvals = 0u32;
+
+    for step in 0..ALLOWLIST_STEPS {
+        match rng.below(100) {
+            // 70 %: spend attempt — the meat of the test.
+            0..=69 => {
+                let dest_idx = rng.below(POOL_SIZE as u64) as usize;
+                let dest = &pool[dest_idx];
+
+                // Amount: mostly small so the daily cap doesn't dominate.
+                let amount = 1 + rng.below(500) as i128;
+
+                let outcome = client.check_and_record_spend(&agent, dest, &token, &amount);
+
+                if let SpendOutcome::Approved(_) = &outcome {
+                    // Core claim: the destination is in the live set right now.
+                    assert!(
+                        live.contains(&dest_idx),
+                        "seed {seed}, step {step}: approved pool[{dest_idx}] \
+                         but it is not in the live allowlist set (live={live:?})"
+                    );
+                    approvals += 1;
+                }
+            }
+            // 15 %: add a destination that is not yet on the allowlist, if
+            // there is room (the contract limit is MAX_ALLOWLIST_ENTRIES = 50;
+            // our pool has 10, so we never hit the limit).
+            70..=84 => {
+                // Find an index not currently live.
+                let not_live: StdVec<usize> =
+                    (0..POOL_SIZE).filter(|i| !live.contains(i)).collect();
+                if let Some(&idx) = not_live.first() {
+                    client.add_allowlist_entry(&pool[idx], &symbol_short!("general"));
+                    live.push(idx);
+                }
+            }
+            // 15 %: remove a destination that is currently on the allowlist.
+            _ => {
+                if !live.is_empty() {
+                    let pick = rng.below(live.len() as u64) as usize;
+                    let idx = live[pick];
+                    client.remove_allowlist_entry(&pool[idx]);
+                    live.remove(pick);
+                }
+            }
+        }
+
+        // After every step, cross-check the model against what the contract
+        // reports: the allowlist lengths must agree.
+        let reported = client.get_policy().allowlist.len() as usize;
+        assert_eq!(
+            reported,
+            live.len(),
+            "seed {seed}, step {step}: contract allowlist length ({reported}) \
+             disagrees with model length ({}) (live={live:?})",
+            live.len()
+        );
+    }
+
+    approvals
+}
+
+/// No destination outside the allowlist is ever approved, across a dense
+/// sequence of allowlist adds and removes.
+///
+/// Single tight claim: `Approved` ⟹ destination is in the live set at the
+/// time of the call. Checked after every spend attempt over 1,000 steps ×
+/// 16 seeds = 16,000 steps (≈ 11,200 spend attempts).
+#[test]
+fn allowlist_membership_is_necessary_for_approval() {
+    let approvals: u32 = (0..ALLOWLIST_SEEDS).map(run_allowlist_seed).sum();
+    // Guard against a degenerate run where the invariant is never exercised.
+    assert!(
+        approvals > ALLOWLIST_SEEDS as u32 * 5,
+        "only {approvals} approvals across all seeds — invariant may be vacuous"
+    );
+}

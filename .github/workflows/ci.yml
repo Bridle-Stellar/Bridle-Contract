@@ -81,6 +81,15 @@ jobs:
       - name: Audit dependencies
         run: cargo audit --deny warnings
 
+  # Spell check over docs, source comments and everything else. Config and
+  # allowed domain words: .typos.toml.
+  typos:
+    name: typos
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: crate-ci/typos@v1
+
   # Builds the wasm twice from scratch in two different target
   # directories and fails if the bytes differ, so anyone can rebuild a
   # release from source and check its hash against the deployed one.
@@ -160,6 +169,8 @@ jobs:
     name: coverage (informational)
     runs-on: ubuntu-latest
     continue-on-error: true
+    permissions:
+      contents: write # only used to push coverage.json to `badges` on main
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -169,11 +180,45 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
+      - name: Run tests with coverage
+        run: cargo llvm-cov --no-report
       - name: Coverage summary
         run: |
-          cargo llvm-cov --summary-only | tee coverage.txt
+          cargo llvm-cov report --summary-only | tee coverage.txt
           {
             echo '```text'
             cat coverage.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: HTML report and summary JSON
+        run: |
+          cargo llvm-cov report --html
+          cargo llvm-cov report --json --summary-only --output-path coverage-summary.json
+      - name: Upload HTML report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-html
+          path: target/llvm-cov/html
+          if-no-files-found: error
+      - name: Publish coverage badge (main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          pct=$(jq -r '.data[0].totals.lines.percent' coverage-summary.json)
+          pct=$(printf '%.1f' "$pct")
+          color=$(awk -v p="$pct" 'BEGIN { if (p >= 90) print "brightgreen"; else if (p >= 75) print "green"; else if (p >= 60) print "yellow"; else print "orange" }')
+          echo "Line coverage: ${pct}%"
+          mkdir -p /tmp/badge
+          printf '{"schemaVersion":1,"label":"coverage","message":"%s%%","color":"%s"}\n' "$pct" "$color" > /tmp/badge/coverage.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin badges > /dev/null; then
+            git fetch origin badges
+            git checkout badges
+          else
+            git checkout --orphan badges
+            git rm -rf . > /dev/null
+          fi
+          cp /tmp/badge/coverage.json coverage.json
+          git add coverage.json
+          git commit -m "coverage: ${pct}%" || echo "badge unchanged"
+          git push origin badges

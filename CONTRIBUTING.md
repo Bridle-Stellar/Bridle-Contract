@@ -28,6 +28,19 @@ cargo test                          # unit tests, native target
 cargo build --target wasm32v1-none --release
 ```
 
+CI also runs line coverage (`cargo llvm-cov`) as an informational job:
+download the `coverage-html` artifact from a CI run to browse the report.
+No minimum is enforced. The README badge shows the value from the latest
+run on `main`.
+
+Spelling is checked with [typos](https://github.com/crate-ci/typos)
+(`typos` in the repo root, config in `.typos.toml`). If it flags a word that
+is correct in this project, add it to `extend-words` with a comment.
+
+Links in the markdown files are checked weekly and on docs pull requests
+by [lychee](https://github.com/lycheeverse/lychee) (`lychee.toml`). Ignored
+links need a comment saying why.
+
 The wasm ends up at `target/wasm32v1-none/release/bridle_contract.wasm`.
 
 If you change a public type, function signature, or event, also update

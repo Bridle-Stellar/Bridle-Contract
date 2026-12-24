@@ -1,0 +1,9 @@
+# Size budget for the release wasm (target/wasm32v1-none/release/bridle_contract.wasm).
+# Checked by scripts/wasm-size.sh in CI. See docs/WASM_SIZE.md.
+# Update with: cargo build --target wasm32v1-none --release && scripts/wasm-size.sh update
+#
+# bytes=0 means "not set yet": CI reports the size and passes. The first
+# maintainer to run `scripts/wasm-size.sh update` on a real build turns the
+# gate on.
+bytes=0
+tolerance_percent=2

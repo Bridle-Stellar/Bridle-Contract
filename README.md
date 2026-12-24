@@ -392,6 +392,8 @@ stellar contract deploy \
 # -> prints the deployed contract's C... address; use it as CONTRACT_ID below.
 ```
 
+Hitting an error? See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+
 ## Example CLI invocations
 
 Substitute `CONTRACT_ID`, and the token's contract id (e.g. testnet

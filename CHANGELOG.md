@@ -4,7 +4,8 @@ All notable changes to this contract are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 While the version is 0.x, a minor version bump can change the on-chain
-interface; `supported_interface()` reports the revision.
+interface; `supported_interface()` reports the revision; see
+[docs/VERSIONING.md](docs/VERSIONING.md).
 
 ## [Unreleased]
 

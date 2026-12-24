@@ -14,7 +14,7 @@
 //! of decoding every event's data section; unmarked fields carry the
 //! rest of the detail.
 
-use soroban_sdk::{contractevent, Address};
+use soroban_sdk::{contractevent, Address, BytesN};
 
 use crate::policy::{RejectReason, SpendReceipt};
 
@@ -45,6 +45,32 @@ pub struct SpendRejected {
     pub token: Address,
     pub amount: i128,
     pub reason: RejectReason,
+}
+
+/// Companion to [`SpendApproved`], emitted only by
+/// `check_and_record_spend_with_ref` when the spend is approved. It carries
+/// the caller's 32-byte reference (for x402, a hash of the paid resource) as
+/// a topic so a receipt can be matched to the resource. `SpendApproved` is
+/// unchanged, so clients that decode it keep working.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SpendReferenced {
+    #[topic]
+    pub agent: Address,
+    #[topic]
+    pub reference: BytesN<32>,
+    pub destination: Address,
+    pub token: Address,
+    pub amount: i128,
+}
+
+/// The owner paused or resumed a single agent.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentPauseChanged {
+    #[topic]
+    pub agent: Address,
+    pub paused: bool,
 }
 
 /// The owner changed the daily spend cap.
@@ -131,6 +157,67 @@ pub struct OwnershipTransferred {
     pub new_owner: Address,
 }
 
+/// A loosening change was queued instead of applied, because a loosening
+/// delay is configured. `effective_at_ledger` is the first ledger at which
+/// it can be applied.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChangeQueued {
+    #[topic]
+    pub id: u32,
+    pub effective_at_ledger: u32,
+}
+
+/// A queued loosening change took effect. The usual event for the change
+/// itself (`daily_cap_updated`, `agent_added`, ...) is published too.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChangeApplied {
+    #[topic]
+    pub id: u32,
+}
+
+/// A queued loosening change was withdrawn, by the owner or because a
+/// tightening change made it obsolete.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChangeCancelled {
+    #[topic]
+    pub id: u32,
+}
+
+/// The loosening delay changed.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LoosenDelayUpdated {
+    pub new_delay: u32,
+}
+
+/// The owner set (or replaced) the guardian.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GuardianSet {
+    #[topic]
+    pub guardian: Address,
+}
+
+/// The owner removed the guardian.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GuardianRemoved {
+    #[topic]
+    pub guardian: Address,
+}
+
+/// The guardian turned the kill switch on. `kill_switch_toggled(true)` is
+/// published as well; this event says who did it.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GuardianStopped {
+    #[topic]
+    pub guardian: Address,
+}
+
 pub fn spend_approved(
     env: &soroban_sdk::Env,
     agent: &Address,
@@ -146,6 +233,27 @@ pub fn spend_approved(
         amount,
         spent_today: receipt.spent_today,
         remaining_today: receipt.remaining_today,
+    }
+    .publish(env);
+}
+
+pub fn spend_referenced(
+    env: &soroban_sdk::Env,
+    agent: &Address,
+    reference: &BytesN<32>,
+    destination: &Address,
+    token: &Address,
+    amount: i128,
+) {
+    SpendReferenced {
+        agent: agent.clone(),
+        reference: reference.clone(),
+        destination: destination.clone(),
+        token: token.clone(),
+pub fn agent_pause_changed(env: &soroban_sdk::Env, agent: &Address, paused: bool) {
+    AgentPauseChanged {
+        agent: agent.clone(),
+        paused,
     }
     .publish(env);
 }
@@ -247,6 +355,47 @@ pub fn ownership_transferred(
     OwnershipTransferred {
         previous_owner: previous_owner.clone(),
         new_owner: new_owner.clone(),
+    }
+    .publish(env);
+}
+
+pub fn change_queued(env: &soroban_sdk::Env, id: u32, effective_at_ledger: u32) {
+    ChangeQueued {
+        id,
+        effective_at_ledger,
+    }
+    .publish(env);
+}
+
+pub fn change_applied(env: &soroban_sdk::Env, id: u32) {
+    ChangeApplied { id }.publish(env);
+}
+
+pub fn change_cancelled(env: &soroban_sdk::Env, id: u32) {
+    ChangeCancelled { id }.publish(env);
+}
+
+pub fn loosen_delay_updated(env: &soroban_sdk::Env, new_delay: u32) {
+    LoosenDelayUpdated { new_delay }.publish(env);
+}
+
+pub fn guardian_set(env: &soroban_sdk::Env, guardian: &Address) {
+    GuardianSet {
+        guardian: guardian.clone(),
+    }
+    .publish(env);
+}
+
+pub fn guardian_removed(env: &soroban_sdk::Env, guardian: &Address) {
+    GuardianRemoved {
+        guardian: guardian.clone(),
+    }
+    .publish(env);
+}
+
+pub fn guardian_stopped(env: &soroban_sdk::Env, guardian: &Address) {
+    GuardianStopped {
+        guardian: guardian.clone(),
     }
     .publish(env);
 }

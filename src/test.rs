@@ -4,7 +4,7 @@
 
 use soroban_sdk::{
     symbol_short,
-    testutils::{Address as _, Ledger, MockAuth, MockAuthInvoke},
+    testutils::{Address as _, Events, Ledger, MockAuth, MockAuthInvoke},
     Address, Env, IntoVal,
 };
 

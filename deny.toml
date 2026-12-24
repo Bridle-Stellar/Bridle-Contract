@@ -1,0 +1,57 @@
+# cargo-deny configuration (read by `cargo deny` in CI, job "cargo deny").
+#
+# Scope: licenses, banned crates and crate sources. Security advisories are
+# NOT checked here. `cargo audit` already does that in the "cargo audit"
+# job, and its accepted-advisory list lives in `.cargo/audit.toml`; listing
+# the same ignores a second time would let the two drift apart. CI runs
+# `cargo deny check licenses bans sources`, which skips advisories.
+#
+# Run locally with:  cargo install cargo-deny --locked
+#                    cargo deny check licenses bans sources
+#
+# Every entry that relaxes a check (an exception, a skipped crate) must have
+# a comment saying why and who accepted it. Do not add one without it.
+
+[graph]
+# Check the dependency graph for every target, wasm and native.
+all-features = false
+
+[licenses]
+confidence-threshold = 0.93
+# Permissive licenses only. Anything not listed here (including every
+# copyleft license) fails the check until someone decides, in a PR, to add it
+# below with a reason.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "CC0-1.0",
+]
+# Per-crate license exceptions. Each one needs a comment:
+#   { allow = ["<license>"], crate = "<name>" },  # why, who accepted it, date
+exceptions = []
+
+[bans]
+# Several versions of one crate are normal in the soroban-sdk tree and
+# cannot be fixed from here, so they are reported but do not fail the job.
+multiple-versions = "warn"
+wildcards = "deny"
+deny = [
+    # The contract is `no_std` wasm. These pull in C libraries and the
+    # system TLS stack; there is no reason for them to appear anywhere in
+    # the dependency graph of this repo.
+    { crate = "openssl", reason = "C dependency, not usable in wasm" },
+    { crate = "openssl-sys", reason = "C dependency, not usable in wasm" },
+    { crate = "native-tls", reason = "wraps the system TLS stack" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

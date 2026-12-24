@@ -1,0 +1,33 @@
+# Configuration for the markdown link checker (lychee), run by
+# .github/workflows/links.yml weekly and on pull requests that touch docs.
+#
+# Run locally with:  cargo install lychee --locked && lychee --config lychee.toml '**/*.md'
+
+# Retry flaky hosts before calling a link broken.
+max_retries = 3
+retry_wait_time = 5
+timeout = 30
+max_concurrency = 8
+
+# 429 means the host is rate limiting us, not that the link is broken.
+accept = [200, 204, 206, 429]
+
+# Do not check anchors: they depend on how each host renders headings, and
+# a missing anchor is not a dead page.
+include_fragments = false
+
+exclude_path = [
+    "target",
+    ".git",
+]
+
+# Every entry below must say why it is ignored.
+exclude = [
+    # Placeholder hosts used in examples, never real services.
+    '^https?://localhost',
+    '^https?://127\.0\.0\.1',
+    '^https?://example\.(com|org|net)',
+    # Soroban RPC endpoints are POST-only JSON-RPC; a GET returns an error
+    # even when the service is up.
+    '^https://soroban-testnet\.stellar\.org',
+]

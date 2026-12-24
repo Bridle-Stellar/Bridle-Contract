@@ -12,7 +12,8 @@
 # under 30.0.0 when checked.
 #
 # Do not add to this list without the same kind of justification, and
-# record the change in docs/AUDIT_READINESS.md.
+# record the change in DEPENDENCIES.md and update docs/AUDIT_READINESS.md
+# if the accepted-advisory summary changes.
 
 [advisories]
 ignore = [

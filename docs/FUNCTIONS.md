@@ -38,7 +38,15 @@ Two conventions used below:
 | `remove_allowlist_entry` | stored owner | `Owner`, `Allowlist` | `Allowlist` | `allowlist_entry_removed` | 2, 5 |
 | `add_agent` | stored owner | `Owner`, `Agents` | `Agents` | `agent_added` | 2, 6, 11 |
 | `remove_agent` | stored owner | `Owner`, `Agents` | `Agents` | `agent_removed` | 2, 7, 8 |
+| `check_and_record_spend_with_ref` | `agent` argument | `Policy`, `Agents`, `PausedAgents`, `Allowlist`, `SpendState` | `SpendState` (approved only) | `spend_approved` then `spend_referenced`, or `spend_rejected` | 2 |
+| `set_agent_paused` | stored owner | `Owner`, `Agents`, `PausedAgents` | `PausedAgents` | `agent_pause_changed` | 2, 7 |
 | `set_kill_switch` | stored owner | `Owner`, `Policy` | `Policy` | `kill_switch_toggled` | 2 |
+| `set_guardian` | stored owner | `Owner` | `Guardian` | `guardian_set` | 2 |
+| `remove_guardian` | stored owner | `Owner`, `Guardian` | `Guardian` (removed) | `guardian_removed` | 2, 17 |
+| `guardian_stop` | stored guardian | `Guardian`, `Policy` | `Policy` (`kill_switch`) | `guardian_stopped`, `kill_switch_toggled` | 2, 17 |
+| `set_loosen_delay` | stored owner | `Owner`, `LoosenDelay`, `PendingChanges` | `LoosenDelay` or `PendingChanges` | `loosen_delay_updated` or `change_queued` | 13, 16 |
+| `apply_pending_change` | none | `PendingChanges`, plus whatever the change touches | `PendingChanges` and the changed key | `change_applied` plus the change's own event | 2, 4, 6, 10, 11, 14, 15 |
+| `cancel_pending_change` | stored owner | `Owner`, `PendingChanges` | `PendingChanges` | `change_cancelled` | 14 |
 | `transfer_ownership` | stored owner | `Owner` | `PendingOwner` | `ownership_transfer_proposed` | 2 |
 | `cancel_ownership_transfer` | stored owner | `Owner`, `PendingOwner` | `PendingOwner` (removed) | `ownership_transfer_cancelled` | 2, 9 |
 | `accept_ownership` | pending owner | `PendingOwner`, `Owner` | `Owner`, `PendingOwner` (removed) | `ownership_transferred` | 2, 9, 12 |
@@ -246,6 +254,61 @@ so the two cannot disagree for the same ledger state.
 - **Errors:** `2 NotInitialized` only.
 - **Note:** takes effect on the next `check_and_record_spend`; no grace
   period.
+
+## Loosening delay
+
+With a delay set, `update_daily_cap`, `update_per_call_max`,
+`add_allowlist_entry`, `add_allowlist_entries` and `add_agent` queue a
+loosening change (`change_queued`) instead of applying it. Tightening
+calls still apply at once. The full rules are in
+[INTERFACE.md](INTERFACE.md#loosening-delay).
+
+### `set_loosen_delay(new_delay)`
+
+- **Auth:** stored owner.
+- **Storage:** reads `Owner`, `LoosenDelay`; writes `LoosenDelay`, or
+  `PendingChanges` and `NextChangeId` when the delay is being lowered.
+- **Events:** `loosen_delay_updated(new_delay)`, or `change_queued` when
+  lowering (lowering the delay is itself a loosening).
+- **Errors:** `16 LoosenDelayTooLong`, `13 PendingChangesFull`.
+
+### `apply_pending_change(id)`
+
+- **Auth:** none. The owner authorized the change when queuing it.
+- **Errors:** `14 PendingChangeNotFound`, `15 PendingChangeNotReady`, plus
+  the errors of the underlying change if it no longer fits (for example
+  `4 DestinationAlreadyAllowed`).
+
+### `cancel_pending_change(id)`
+
+- **Auth:** stored owner.
+- **Errors:** `14 PendingChangeNotFound`.
+
+## Guardian
+
+A guardian is an optional address that can only turn the kill switch on.
+Design and key guidance: [GUARDIAN_DESIGN.md](GUARDIAN_DESIGN.md).
+
+### `set_guardian(guardian)`
+
+- **Auth:** stored owner.
+- **Storage:** writes `Guardian`. Bumps TTL. Replaces any previous guardian.
+- **Events:** `guardian_set(guardian)`.
+
+### `remove_guardian()`
+
+- **Auth:** stored owner. The guardian cannot remove itself.
+- **Errors:** `17 NoGuardian`.
+- **Events:** `guardian_removed(guardian)`.
+
+### `guardian_stop()`
+
+- **Auth:** the stored guardian, never a caller-supplied address.
+- **Storage:** reads `Guardian`, `Policy`; writes `Policy` (`kill_switch =
+  true`). Bumps TTL.
+- **Events:** `guardian_stopped(guardian)` and `kill_switch_toggled(true)`.
+- **Errors:** `17 NoGuardian`.
+- **Note:** idempotent. Only the owner can turn the kill switch back off.
 
 ## Ownership
 

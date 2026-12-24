@@ -21,6 +21,13 @@ pub fn day_start(ts: u64) -> u64 {
     (ts / SECONDS_PER_DAY) * SECONDS_PER_DAY
 }
 
+/// Remaining budget after `spent_today`. Uses checked subtraction (defensive
+/// arithmetic review): under enforced invariants (`daily_cap > 0`,
+/// `spent_today >= 0`) this cannot underflow.
+pub fn remaining_budget(daily_cap: i128, spent_today: i128) -> i128 {
+    daily_cap.checked_sub(spent_today).unwrap_or(i128::MIN)
+}
+
 /// Returns the spend state to evaluate a request against *right now*,
 /// without persisting anything. If the stored state belongs to an earlier
 /// day, the correct current state is "zero spent so far today" — the
@@ -72,6 +79,9 @@ pub enum RejectReason {
     ExceedsPerCallMax,
     /// `amount` would push today's cumulative spend over the daily cap.
     ExceedsDailyCap,
+    /// The owner paused this agent with `set_agent_paused`. Other agents
+    /// are unaffected.
+    AgentPaused,
 }
 
 /// Details of a spend that passed every check.
@@ -107,6 +117,14 @@ pub struct PolicySnapshot {
     pub per_call_max: i128,
     pub kill_switch: bool,
     pub allowlist: soroban_sdk::Vec<crate::storage::AllowlistEntry>,
+    /// Ledgers a loosening change waits before it can be applied; 0 means
+    /// loosening applies immediately.
+    pub loosen_delay_ledgers: u32,
+    /// Loosening changes that are queued and not yet applied.
+    pub pending_changes: soroban_sdk::Vec<crate::storage::PendingChange>,
+    /// The address that can stop spending but never loosen anything, if
+    /// one is set.
+    pub guardian: Option<Address>,
 }
 
 /// Public snapshot of the current spend period, for dashboards.

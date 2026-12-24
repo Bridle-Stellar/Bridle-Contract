@@ -101,6 +101,42 @@ fn rejects_spend_over_daily_cap() {
 }
 
 #[test]
+fn approves_spend_exactly_to_the_daily_cap_and_rejects_one_stroop_more() {
+    let s = setup();
+
+    // 900 of the 1_000 daily cap, in per-call-legal steps.
+    for _ in 0..3 {
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &300);
+    }
+
+    // Spending exactly the remaining 100 reaches the cap and is approved.
+    match s
+        .client
+        .check_and_record_spend(&s.agent, &s.destination, &s.token, &100)
+    {
+        SpendOutcome::Approved(receipt) => {
+            assert_eq!(receipt.spent_today, 1_000);
+            assert_eq!(receipt.remaining_today, 0);
+        }
+        SpendOutcome::Rejected(reason) => panic!("expected approval, got {:?}", reason),
+    }
+
+    // One more stroop is over the cap.
+    assert_eq!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &1),
+        SpendOutcome::Rejected(RejectReason::ExceedsDailyCap)
+    );
+
+    // The counter sits exactly at the cap.
+    let status = s.client.get_spend_status();
+    assert_eq!(status.spent_today, 1_000);
+    assert_eq!(status.spent_today, status.daily_cap);
+    assert_eq!(status.remaining_today, 0);
+}
+
+#[test]
 fn rejects_spend_over_per_call_max() {
     let s = setup();
 
@@ -113,6 +149,38 @@ fn rejects_spend_over_per_call_max() {
         SpendOutcome::Rejected(RejectReason::ExceedsPerCallMax)
     );
     assert_eq!(s.client.get_spend_status().spent_today, 0);
+}
+
+#[test]
+fn approves_spend_exactly_equal_to_per_call_max_and_rejects_one_more() {
+    let s = setup();
+
+    // `setup` sets per_call_max to 300. One stroop over is rejected by
+    // both the preview and the real call, and records nothing.
+    assert_eq!(
+        s.client
+            .preview_spend(&s.agent, &s.destination, &s.token, &301),
+        SpendOutcome::Rejected(RejectReason::ExceedsPerCallMax)
+    );
+    assert_eq!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &301),
+        SpendOutcome::Rejected(RejectReason::ExceedsPerCallMax)
+    );
+    assert_eq!(s.client.get_spend_status().spent_today, 0);
+
+    // Exactly the per-call max is allowed.
+    assert!(matches!(
+        s.client
+            .preview_spend(&s.agent, &s.destination, &s.token, &300),
+        SpendOutcome::Approved(_)
+    ));
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &300),
+        SpendOutcome::Approved(_)
+    ));
+    assert_eq!(s.client.get_spend_status().spent_today, 300);
 }
 
 #[test]

@@ -4,10 +4,11 @@
 
 use soroban_sdk::{
     symbol_short,
-    testutils::{Address as _, Ledger, MockAuth, MockAuthInvoke},
+    testutils::{Address as _, Events as _, Ledger, MockAuth, MockAuthInvoke},
     Address, Env, IntoVal,
 };
 
+use crate::errors::Error;
 use crate::policy::{RejectReason, SpendOutcome};
 use crate::{BridleContract, BridleContractClient};
 
@@ -20,6 +21,14 @@ struct Setup<'a> {
     agent: Address,
     token: Address,
     destination: Address,
+}
+
+struct UninitializedSetup<'a> {
+    _env: Env,
+    client: BridleContractClient<'a>,
+    owner: Address,
+    agent: Address,
+    token: Address,
 }
 
 /// Deploys and initializes a contract with a 1_000 daily cap, a 300
@@ -49,6 +58,101 @@ fn setup() -> Setup<'static> {
         token,
         destination,
     }
+}
+
+fn uninitialized_setup() -> UninitializedSetup<'static> {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register(BridleContract, ());
+    let client = BridleContractClient::new(&env, &contract_id);
+    let owner = Address::generate(&env);
+    let agent = Address::generate(&env);
+    let token = Address::generate(&env);
+
+    UninitializedSetup {
+        _env: env,
+        client,
+        owner,
+        agent,
+        token,
+    }
+}
+
+#[test]
+fn initialize_rejects_zero_and_negative_caps_without_partial_state() {
+    for (daily_cap, per_call_max) in [(0, 300), (-1, 300), (1_000, 0), (1_000, -1)] {
+        let s = uninitialized_setup();
+
+        assert_eq!(
+            s.client
+                .try_initialize(&s.owner, &s.agent, &s.token, &daily_cap, &per_call_max,),
+            Err(Ok(contract_error(Error::NonPositiveAmount)))
+        );
+
+        // A failed initialize must leave no observable initialization state:
+        // policy reads still fail with NotInitialized, and a valid retry on
+        // this fresh instance succeeds.
+        assert!(matches!(
+            s.client.try_get_policy(),
+            Err(Ok(error)) if error == contract_error(Error::NotInitialized)
+        ));
+        s.client
+            .initialize(&s.owner, &s.agent, &s.token, &1_000, &300);
+        assert_eq!(s.client.get_policy().daily_cap, 1_000);
+        assert_eq!(s.client.get_policy().per_call_max, 300);
+    }
+}
+
+#[test]
+fn cap_updates_reject_zero_and_negative_values_without_changing_policy() {
+    for new_cap in [0, -1] {
+        let s = setup();
+        assert_eq!(
+            s.client.try_update_daily_cap(&new_cap),
+            Err(Ok(contract_error(Error::NonPositiveAmount)))
+        );
+        assert_eq!(s.client.get_policy().daily_cap, 1_000);
+        assert_eq!(s.client.get_policy().per_call_max, 300);
+    }
+
+    for new_max in [0, -1] {
+        let s = setup();
+        assert_eq!(
+            s.client.try_update_per_call_max(&new_max),
+            Err(Ok(contract_error(Error::NonPositiveAmount)))
+        );
+        assert_eq!(s.client.get_policy().daily_cap, 1_000);
+        assert_eq!(s.client.get_policy().per_call_max, 300);
+    }
+}
+
+#[test]
+fn permits_per_call_max_greater_than_or_equal_to_daily_cap() {
+    // An inverted relationship is allowed during initialization.
+    let s = uninitialized_setup();
+    s.client
+        .initialize(&s.owner, &s.agent, &s.token, &1_000, &2_000);
+    assert_eq!(s.client.get_policy().daily_cap, 1_000);
+    assert_eq!(s.client.get_policy().per_call_max, 2_000);
+
+    // Lowering daily_cap below the existing per_call_max is allowed.
+    let s = setup();
+    s.client.update_daily_cap(&200);
+    assert_eq!(s.client.get_policy().daily_cap, 200);
+    assert_eq!(s.client.get_policy().per_call_max, 300);
+
+    // Raising per_call_max above the existing daily_cap is allowed.
+    let s = setup();
+    s.client.update_per_call_max(&2_000);
+    assert_eq!(s.client.get_policy().daily_cap, 1_000);
+    assert_eq!(s.client.get_policy().per_call_max, 2_000);
+
+    // Equality is also allowed.
+    let s = setup();
+    s.client.update_daily_cap(&300);
+    assert_eq!(s.client.get_policy().daily_cap, 300);
+    assert_eq!(s.client.get_policy().per_call_max, 300);
 }
 
 #[test]
@@ -482,7 +586,6 @@ fn extend_ttl_fails_before_initialize() {
 // List bounds
 // ---------------------------------------------------------------------
 
-use crate::errors::Error;
 use crate::storage::{MAX_AGENTS, MAX_ALLOWLIST_ENTRIES};
 
 #[test]
@@ -994,14 +1097,20 @@ fn batch_add_is_all_or_nothing_on_a_duplicate() {
         category: symbol_short!("data"),
     });
     let result = s.client.try_add_allowlist_entries(&batch);
-    assert_eq!(result, Err(Ok(contract_error(Error::DestinationAlreadyAllowed))));
+    assert_eq!(
+        result,
+        Err(Ok(contract_error(Error::DestinationAlreadyAllowed)))
+    );
     assert_eq!(s.client.get_policy().allowlist.len(), 1);
 
     // A destination repeated inside the batch is rejected the same way.
     let mut batch = entries(&s.env, 1);
     batch.push_back(batch.get(0).unwrap());
     let result = s.client.try_add_allowlist_entries(&batch);
-    assert_eq!(result, Err(Ok(contract_error(Error::DestinationAlreadyAllowed))));
+    assert_eq!(
+        result,
+        Err(Ok(contract_error(Error::DestinationAlreadyAllowed)))
+    );
     assert_eq!(s.client.get_policy().allowlist.len(), 1);
 }
 
@@ -1014,6 +1123,7 @@ fn batch_add_enforces_the_allowlist_limit_atomically() {
     assert_eq!(result, Err(Ok(contract_error(Error::AllowlistFull))));
     assert_eq!(s.client.get_policy().allowlist.len(), 1);
 
-    s.client.add_allowlist_entries(&entries(&s.env, MAX_ALLOWLIST_ENTRIES - 1));
+    s.client
+        .add_allowlist_entries(&entries(&s.env, MAX_ALLOWLIST_ENTRIES - 1));
     assert_eq!(s.client.get_policy().allowlist.len(), MAX_ALLOWLIST_ENTRIES);
 }

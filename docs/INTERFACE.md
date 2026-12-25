@@ -116,6 +116,20 @@ These are how soroban-sdk maps the Rust types in this contract onto
 
 `()` is `ScVal::Void` on the wire.
 
+### Cap validation
+
+`daily_cap` and `per_call_max` are signed `i128` values. Both must be
+positive (`> 0`) at initialization and in their corresponding update
+methods. Zero and negative values are rejected with
+`Error(Contract, 3)` (`NonPositiveAmount`).
+
+There is no ordering constraint between the two caps:
+`per_call_max > daily_cap` is permitted. This applies at initialization,
+when `update_daily_cap` lowers the daily cap below the current
+`per_call_max`, and when `update_per_call_max` raises the per-call maximum
+above the current `daily_cap`. `per_call_max == daily_cap` is also
+permitted.
+
 ### Version checks
 
 `version()` returns the crate version from `Cargo.toml` as an `ScString`.

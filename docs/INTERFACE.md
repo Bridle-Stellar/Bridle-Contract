@@ -410,8 +410,15 @@ ScVal:
 ]}
 ```
 
-`remaining_today` can be negative if the owner lowers `daily_cap` below
-what has already been spent today. Decode it as a signed value.
+`remaining_today` is never negative. If the owner lowers `daily_cap`
+below what has already been spent today, `get_spend_status` reports
+`remaining_today` as `0` (it is clamped at zero) while
+`spent_today` still shows the full amount already spent. Until the next
+UTC day resets the counter, both `preview_spend` and
+`check_and_record_spend` reject every positive amount with
+`ExceedsDailyCap`; no `spend_approved` event can carry a negative
+remaining value. At the next day's start, `spent_today` is `0` and
+`remaining_today` equals the current `daily_cap`.
 
 ### `AgentSpendStatus` (from `get_agent_spend_status`)
 

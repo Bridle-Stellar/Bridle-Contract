@@ -21,13 +21,6 @@ pub fn day_start(ts: u64) -> u64 {
     (ts / SECONDS_PER_DAY) * SECONDS_PER_DAY
 }
 
-/// Remaining budget after `spent_today`. Uses checked subtraction (defensive
-/// arithmetic review): under enforced invariants (`daily_cap > 0`,
-/// `spent_today >= 0`) this cannot underflow.
-pub fn remaining_budget(daily_cap: i128, spent_today: i128) -> i128 {
-    daily_cap.checked_sub(spent_today).unwrap_or(i128::MIN)
-}
-
 /// Returns the spend state to evaluate a request against *right now*,
 /// without persisting anything. If the stored state belongs to an earlier
 /// day, the correct current state is "zero spent so far today" — the
@@ -43,6 +36,17 @@ pub fn effective_spend_state(now: u64, stored: &SpendState) -> SpendState {
             period_start: today,
             spent_today: 0,
         }
+    }
+}
+
+/// Remaining daily budget after `spent_today`, clamped at zero. It never
+/// returns a negative value, including when the owner lowers `daily_cap`
+/// below what was already spent today.
+pub fn remaining_budget(daily_cap: i128, spent_today: i128) -> i128 {
+    if spent_today >= daily_cap {
+        0
+    } else {
+        daily_cap - spent_today
     }
 }
 
@@ -74,6 +78,9 @@ pub enum RejectReason {
     /// The owner paused this agent with `set_agent_paused`. Other agents
     /// are unaffected.
     AgentPaused,
+    /// The agent's previous approved spend was fewer than the configured
+    /// minimum number of ledgers ago.
+    SpendTooSoon,
 }
 
 /// Details of a spend that passed every check.

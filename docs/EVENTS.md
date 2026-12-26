@@ -61,8 +61,10 @@ Events with no data fields still carry an **empty `ScMap`** as their value,
 not `Void` — check for an empty map, not for a missing value.
 
 `spend_approved.remaining_today` is `daily_cap - spent_today` at the
-moment of approval and can be negative if the owner lowered the cap below
-what was already spent today. Decode it as a signed value.
+moment of approval and is always non-negative. If the owner lowers the cap
+below what was already spent today, no spend is approved until the next
+UTC day, so no `spend_approved` event is emitted with a negative remaining
+value.
 
 The six events without a testnet example (`daily_cap_updated`,
 `per_call_max_updated`, `allowlist_entry_removed`, `agent_added`,

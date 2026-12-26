@@ -2,9 +2,11 @@
 //! guarantees; taken together they're meant to double as documentation of
 //! what "the guardrail" actually does at the boundaries.
 
+extern crate std;
+
 use soroban_sdk::{
     symbol_short,
-    testutils::{Address as _, Events, Ledger, MockAuth, MockAuthInvoke},
+    testutils::{Address as _, Ledger, MockAuth, MockAuthInvoke},
     Address, Env, IntoVal,
 };
 
@@ -441,6 +443,90 @@ fn owner_can_update_daily_cap() {
     let s = setup();
     s.client.update_daily_cap(&2_000);
     assert_eq!(s.client.get_policy().daily_cap, 2_000);
+}
+
+#[test]
+fn lowering_daily_cap_below_todays_spend_clamps_remaining_to_zero_and_rejects_spends() {
+    let s = setup();
+
+    // Spend 900 of the 1_000 daily cap (three calls at the 300 per-call max).
+    for _ in 0..3 {
+        let outcome = s
+            .client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &300);
+        assert!(matches!(outcome, SpendOutcome::Approved(_)));
+    }
+    assert_eq!(s.client.get_spend_status().spent_today, 900);
+
+    // The owner lowers the cap to 200, below today's 900 already spent.
+    s.client.update_daily_cap(&200);
+
+    // The status view must not underflow: remaining clamps to zero.
+    let status = s.client.get_spend_status();
+    assert_eq!(status.daily_cap, 200);
+    assert_eq!(status.spent_today, 900);
+    assert_eq!(status.remaining_today, 0);
+
+    // Preview and real spend both reject the next spend for the daily cap,
+    // even an amount of 1, without moving the counter.
+    let preview = s
+        .client
+        .preview_spend(&s.agent, &s.destination, &s.token, &1);
+    assert_eq!(
+        preview,
+        SpendOutcome::Rejected(RejectReason::ExceedsDailyCap)
+    );
+    let outcome = s
+        .client
+        .check_and_record_spend(&s.agent, &s.destination, &s.token, &1);
+    assert_eq!(
+        outcome,
+        SpendOutcome::Rejected(RejectReason::ExceedsDailyCap)
+    );
+    let status = s.client.get_spend_status();
+    assert_eq!(status.spent_today, 900);
+    assert_eq!(status.remaining_today, 0);
+
+    // The next UTC day resets the counter and the lower cap applies fresh.
+    s.env.ledger().set_timestamp(11 * DAY);
+    let status = s.client.get_spend_status();
+    assert_eq!(status.spent_today, 0);
+    assert_eq!(status.remaining_today, 200);
+
+    let outcome = s
+        .client
+        .check_and_record_spend(&s.agent, &s.destination, &s.token, &150);
+    match outcome {
+        SpendOutcome::Approved(receipt) => {
+            assert_eq!(receipt.spent_today, 150);
+            assert_eq!(receipt.remaining_today, 50);
+        }
+        SpendOutcome::Rejected(reason) => panic!("expected approval, got {:?}", reason),
+    }
+    assert_eq!(s.client.get_spend_status().remaining_today, 50);
+}
+
+#[test]
+fn lowering_daily_cap_to_todays_spend_clamps_remaining_to_zero() {
+    let s = setup();
+
+    s.client
+        .check_and_record_spend(&s.agent, &s.destination, &s.token, &300);
+    s.client.update_daily_cap(&300);
+
+    let status = s.client.get_spend_status();
+    assert_eq!(status.spent_today, 300);
+    assert_eq!(status.remaining_today, 0);
+    assert_eq!(
+        s.client
+            .preview_spend(&s.agent, &s.destination, &s.token, &1),
+        SpendOutcome::Rejected(RejectReason::ExceedsDailyCap)
+    );
+    assert_eq!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &1),
+        SpendOutcome::Rejected(RejectReason::ExceedsDailyCap)
+    );
 }
 
 #[test]
@@ -1313,13 +1399,7 @@ fn i128_extremes_approved_spend_and_overflow_rejected() {
     let token = Address::generate(&env);
     let destination = Address::generate(&env);
 
-    client.initialize(
-        &owner,
-        &agent,
-        &token,
-        &i128::MAX,
-        &i128::MAX,
-    );
+    client.initialize(&owner, &agent, &token, &i128::MAX, &i128::MAX);
     client.add_allowlist_entry(&destination, &symbol_short!("pay"));
 
     let outcome = client.check_and_record_spend(&agent, &destination, &token, &i128::MAX);
@@ -1338,7 +1418,10 @@ fn i128_extremes_approved_spend_and_overflow_rejected() {
 
     // checked_add(i128::MAX, 1) overflows i128 and must be rejected, not trapped.
     let outcome = client.check_and_record_spend(&agent, &destination, &token, &1i128);
-    assert_eq!(outcome, SpendOutcome::Rejected(RejectReason::ExceedsDailyCap));
+    assert_eq!(
+        outcome,
+        SpendOutcome::Rejected(RejectReason::ExceedsDailyCap)
+    );
 
     let status = client.get_spend_status();
     assert_eq!(status.spent_today, i128::MAX);
@@ -1366,7 +1449,7 @@ fn i128_extreme_negative_and_min_amount_rejected_without_trap() {
 }
 
 #[test]
-fn lowering_cap_below_spent_keeps_negative_remaining_without_overflow() {
+fn lowering_cap_below_spent_clamps_remaining_without_overflow() {
     let env = Env::default();
     env.mock_all_auths();
     env.ledger().set_timestamp(10 * DAY);
@@ -1387,7 +1470,7 @@ fn lowering_cap_below_spent_keeps_negative_remaining_without_overflow() {
     let status = client.get_spend_status();
     assert_eq!(status.daily_cap, 1);
     assert_eq!(status.spent_today, i128::MAX);
-    assert_eq!(status.remaining_today, 1i128 - i128::MAX);
+    assert_eq!(status.remaining_today, 0);
 }
 
 #[test]

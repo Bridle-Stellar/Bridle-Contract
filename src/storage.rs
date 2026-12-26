@@ -86,6 +86,18 @@ pub enum DataKey {
     /// The guardian: an address that can only turn the kill switch on.
     /// Absent when no guardian is set. See `docs/GUARDIAN_DESIGN.md`.
     Guardian,
+    /// Registered agents the owner has paused. Absent when none are.
+    PausedAgents,
+    /// Optional per-agent daily spend caps, keyed by agent `Address`.
+    /// Agents without an entry are governed only by the global `daily_cap`.
+    AgentDailyCaps,
+    /// Per-agent running spend totals for the current calendar day, keyed
+    /// by agent `Address`.
+    AgentSpendStates,
+    /// Minimum ledgers between one agent's approved spends. Absent or 0 = off.
+    MinSpendGap,
+    /// Ledger sequence of an agent's last approved spend.
+    LastSpend(Address),
 }
 
 /// A destination the owner has approved, tagged with a category.
@@ -380,4 +392,92 @@ pub fn set_guardian(env: &Env, guardian: &Address) {
 
 pub fn clear_guardian(env: &Env) {
     env.storage().instance().remove(&DataKey::Guardian);
+}
+
+pub fn get_agent_daily_caps(env: &Env) -> Map<Address, i128> {
+    env.storage()
+        .instance()
+        .get(&DataKey::AgentDailyCaps)
+        .unwrap_or_else(|| Map::new(env))
+}
+
+pub fn get_agent_daily_cap(env: &Env, agent: &Address) -> Option<i128> {
+    get_agent_daily_caps(env).get(agent.clone())
+}
+
+pub fn set_agent_daily_cap(env: &Env, agent: &Address, cap: i128) {
+    let mut caps = get_agent_daily_caps(env);
+    caps.set(agent.clone(), cap);
+    env.storage()
+        .instance()
+        .set(&DataKey::AgentDailyCaps, &caps);
+}
+
+pub fn remove_agent_daily_cap(env: &Env, agent: &Address) {
+    let mut caps = get_agent_daily_caps(env);
+    if caps.contains_key(agent.clone()) {
+        caps.remove(agent.clone());
+        env.storage()
+            .instance()
+            .set(&DataKey::AgentDailyCaps, &caps);
+    }
+}
+
+pub fn get_agent_spend_states(env: &Env) -> Map<Address, SpendState> {
+    env.storage()
+        .instance()
+        .get(&DataKey::AgentSpendStates)
+        .unwrap_or_else(|| Map::new(env))
+}
+
+pub fn get_agent_spend_state(env: &Env, agent: &Address) -> SpendState {
+    get_agent_spend_states(env)
+        .get(agent.clone())
+        .unwrap_or(SpendState {
+            period_start: 0,
+            spent_today: 0,
+        })
+}
+
+pub fn set_agent_spend_state(env: &Env, agent: &Address, state: &SpendState) {
+    let mut states = get_agent_spend_states(env);
+    states.set(agent.clone(), state.clone());
+    env.storage()
+        .instance()
+        .set(&DataKey::AgentSpendStates, &states);
+}
+
+pub fn remove_agent_spend_state(env: &Env, agent: &Address) {
+    let mut states = get_agent_spend_states(env);
+    if states.contains_key(agent.clone()) {
+        states.remove(agent.clone());
+        env.storage()
+            .instance()
+            .set(&DataKey::AgentSpendStates, &states);
+    }
+}
+
+pub fn get_min_gap(env: &Env) -> u32 {
+    env.storage()
+        .instance()
+        .get(&DataKey::MinSpendGap)
+        .unwrap_or(0)
+}
+
+pub fn get_last_spend(env: &Env, agent: &Address) -> Option<u32> {
+    env.storage()
+        .instance()
+        .get(&DataKey::LastSpend(agent.clone()))
+}
+
+pub fn set_last_spend(env: &Env, agent: &Address, ledger: u32) {
+    env.storage()
+        .instance()
+        .set(&DataKey::LastSpend(agent.clone()), &ledger);
+}
+
+pub fn clear_last_spend(env: &Env, agent: &Address) {
+    env.storage()
+        .instance()
+        .remove(&DataKey::LastSpend(agent.clone()));
 }

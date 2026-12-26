@@ -2,9 +2,11 @@
 //! guarantees; taken together they're meant to double as documentation of
 //! what "the guardrail" actually does at the boundaries.
 
+extern crate std;
+
 use soroban_sdk::{
     symbol_short,
-    testutils::{Address as _, Events, Ledger, MockAuth, MockAuthInvoke},
+    testutils::{Address as _, Ledger, MockAuth, MockAuthInvoke},
     Address, Env, IntoVal,
 };
 
@@ -1397,13 +1399,7 @@ fn i128_extremes_approved_spend_and_overflow_rejected() {
     let token = Address::generate(&env);
     let destination = Address::generate(&env);
 
-    client.initialize(
-        &owner,
-        &agent,
-        &token,
-        &i128::MAX,
-        &i128::MAX,
-    );
+    client.initialize(&owner, &agent, &token, &i128::MAX, &i128::MAX);
     client.add_allowlist_entry(&destination, &symbol_short!("pay"));
 
     let outcome = client.check_and_record_spend(&agent, &destination, &token, &i128::MAX);
@@ -1422,7 +1418,10 @@ fn i128_extremes_approved_spend_and_overflow_rejected() {
 
     // checked_add(i128::MAX, 1) overflows i128 and must be rejected, not trapped.
     let outcome = client.check_and_record_spend(&agent, &destination, &token, &1i128);
-    assert_eq!(outcome, SpendOutcome::Rejected(RejectReason::ExceedsDailyCap));
+    assert_eq!(
+        outcome,
+        SpendOutcome::Rejected(RejectReason::ExceedsDailyCap)
+    );
 
     let status = client.get_spend_status();
     assert_eq!(status.spent_today, i128::MAX);
@@ -1450,7 +1449,7 @@ fn i128_extreme_negative_and_min_amount_rejected_without_trap() {
 }
 
 #[test]
-fn lowering_cap_below_spent_keeps_negative_remaining_without_overflow() {
+fn lowering_cap_below_spent_clamps_remaining_without_overflow() {
     let env = Env::default();
     env.mock_all_auths();
     env.ledger().set_timestamp(10 * DAY);
@@ -1471,7 +1470,7 @@ fn lowering_cap_below_spent_keeps_negative_remaining_without_overflow() {
     let status = client.get_spend_status();
     assert_eq!(status.daily_cap, 1);
     assert_eq!(status.spent_today, i128::MAX);
-    assert_eq!(status.remaining_today, 1i128 - i128::MAX);
+    assert_eq!(status.remaining_today, 0);
 }
 
 #[test]

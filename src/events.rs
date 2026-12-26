@@ -267,6 +267,11 @@ pub fn spend_referenced(
         reference: reference.clone(),
         destination: destination.clone(),
         token: token.clone(),
+        amount,
+    }
+    .publish(env);
+}
+
 pub fn agent_pause_changed(env: &soroban_sdk::Env, agent: &Address, paused: bool) {
     AgentPauseChanged {
         agent: agent.clone(),

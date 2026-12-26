@@ -107,9 +107,12 @@ These are how soroban-sdk maps the Rust types in this contract onto
 | `get_policy` | none | `PolicySnapshot` |
 | `is_agent` | `address: Address` | `bool` |
 | `get_spend_status` | none | `SpendStatus` |
+| `get_agent_spend_status` | `agent: Address` | `AgentSpendStatus` |
 | `version` | none | `String` (e.g. `"0.2.0"`) |
 | `supported_interface` | none | `u32` (`3` for the loosening-delay revision, `2` for v0.2.0) |
 | `update_daily_cap` | `new_cap: i128` | `()` |
+| `set_agent_daily_cap` | `agent: Address, daily_cap: i128` | `()` |
+| `clear_agent_daily_cap` | `agent: Address` | `()` |
 | `update_per_call_max` | `new_max: i128` | `()` |
 | `add_allowlist_entry` | `destination: Address, category: Symbol` | `()` |
 | `add_allowlist_entries` | `entries: Vec<AllowlistEntry>` | `()` |
@@ -230,6 +233,7 @@ different; see the doc comment on that function in `src/lib.rs`.
 | `WrongToken` | `token` is not the policy's governed token. |
 | `DestinationNotAllowed` | `destination` is not on the allowlist. |
 | `ExceedsPerCallMax` | `amount > per_call_max`. |
+| `ExceedsAgentDailyCap` | `agent_spent_today + amount > agent_daily_cap` (when a per-agent daily cap is set). |
 | `ExceedsDailyCap` | `spent_today + amount > daily_cap`. |
 | `AgentPaused` | The owner paused this agent with `set_agent_paused`. Evaluated right after `UnknownAgent`. |
 
@@ -416,6 +420,23 @@ UTC day resets the counter, both `preview_spend` and
 remaining value. At the next day's start, `spent_today` is `0` and
 `remaining_today` equals the current `daily_cap`.
 
+### `AgentSpendStatus` (from `get_agent_spend_status`)
+
+```text
+struct AgentSpendStatus {
+  daily_cap:       Option<i128>
+  period_start:    u64    // 00:00:00 UTC of the current day, unix seconds
+  remaining_today: Option<i128>
+  spent_today:     i128
+}
+```
+
+When the agent has no per-agent daily cap configured, `daily_cap` and
+`remaining_today` are `None` (`ScVal::Void` on the wire) and only the global
+`daily_cap` applies. Like `SpendStatus::remaining_today`, `remaining_today`
+can be negative if the owner lowers the agent's cap below what the agent has
+already spent today.
+
 ## Errors
 
 Hard failures (the transaction fails, nothing is recorded, no event). They
@@ -425,11 +446,11 @@ surface as `Error(Contract, #N)`.
 |---|---|---|
 | 1 | `AlreadyInitialized` | `initialize` |
 | 2 | `NotInitialized` | any call before `initialize` |
-| 3 | `NonPositiveAmount` | `initialize`, `update_daily_cap`, `update_per_call_max` |
+| 3 | `NonPositiveAmount` | `initialize`, `update_daily_cap`, `set_agent_daily_cap`, `update_per_call_max` |
 | 4 | `DestinationAlreadyAllowed` | `add_allowlist_entry`, `add_allowlist_entries` |
 | 5 | `DestinationNotFound` | `remove_allowlist_entry` |
 | 6 | `AgentAlreadyRegistered` | `add_agent` |
-| 7 | `AgentNotFound` | `remove_agent` |
+| 7 | `AgentNotFound` | `remove_agent`, `set_agent_daily_cap`, `clear_agent_daily_cap`, `get_agent_spend_status` |
 | 8 | `CannotRemoveLastAgent` | `remove_agent` |
 | 9 | `NoPendingOwner` | `accept_ownership`, `cancel_ownership_transfer` |
 | 10 | `AllowlistFull` | `add_allowlist_entry` / `add_allowlist_entries` when 50 destinations are already allowlisted |
@@ -461,6 +482,8 @@ Every event is a `#[contractevent]` with the spec's `data_format: map`:
 | `spend_approved` | `agent: Address`, `destination: Address` | `amount: i128`, `remaining_today: i128`, `spent_today: i128`, `token: Address` |
 | `spend_rejected` | `agent: Address`, `destination: Address` | `amount: i128`, `reason: RejectReason`, `token: Address` |
 | `daily_cap_updated` | none | `new_cap: i128` |
+| `agent_daily_cap_updated` | `agent: Address` | `new_cap: i128` |
+| `agent_daily_cap_cleared` | `agent: Address` | none (empty map) |
 | `per_call_max_updated` | none | `new_max: i128` |
 | `kill_switch_toggled` | none | `active: bool` |
 | `allowlist_entry_added` | `destination: Address` | `category: Symbol` |

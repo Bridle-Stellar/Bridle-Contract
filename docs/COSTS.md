@@ -64,19 +64,19 @@ Columns come from `env.cost_estimate()` in soroban-sdk 27.0.6.
 `fee` is the SDK's estimate from its hard-coded mainnet fee snapshot, so
 treat it as indicative only.
 
-Measured 2026-12-04 on Windows, Rust 1.99.0.
+Measured 2026-12-23 on Windows, Rust stable (with per-agent daily caps set on every agent).
 
-### With the limits in place (v0.2.0 code)
+### With the limits in place (with per-agent daily caps)
 
 | allowlist | agents | call | instructions | mem bytes | write bytes | fee (stroops) |
 |---|---|---|---|---|---|---|
-| 1 | 1 | spend | 757,503 | 1,261,926 | 796 | 2,205,227 |
-| 1 | 1 | add | 641,431 | 1,260,464 | 900 | 2,726,918 |
-| 10 | 5 | spend | 963,673 | 1,289,488 | 1,892 | 2,206,307 |
-| 10 | 5 | add | 846,427 | 1,287,214 | 1,996 | 2,727,997 |
-| 25 | 5 | spend | 1,295,369 | 1,330,438 | 3,452 | 2,207,872 |
-| 25 | 5 | add | 1,175,082 | 1,327,264 | 3,556 | 2,729,560 |
-| **50** | **10** | **spend (worst case allowed)** | **1,855,096** | **1,402,428** | **6,252** | **2,210,657** |
+| 1 | 1 | spend | 969,883 | 1,282,463 | 1,076 | 3,068,156 |
+| 1 | 1 | add | 756,334 | 1,282,555 | 1,180 | 2,727,237 |
+| 10 | 5 | spend | 1,183,451 | 1,314,361 | 2,412 | 3,069,448 |
+| 10 | 5 | add | 966,337 | 1,313,369 | 2,516 | 2,728,525 |
+| 25 | 5 | spend | 1,514,673 | 1,355,311 | 3,972 | 3,071,013 |
+| 25 | 5 | add | 1,293,481 | 1,353,419 | 4,076 | 2,730,087 |
+| **50** | **10** | **spend (worst case allowed)** | **2,082,276** | **1,432,721** | **7,072** | **3,074,058** |
 
 ### Without limits (measured on commit `d82e94a`, before the bounds)
 

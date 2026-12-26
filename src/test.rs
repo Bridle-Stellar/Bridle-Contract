@@ -13,6 +13,39 @@ use crate::{BridleContract, BridleContractClient};
 
 const DAY: u64 = 86_400;
 
+#[test]
+fn data_key_variants_remain_in_append_only_order() {
+    let declaration = include_str!("storage.rs")
+        .split("pub enum DataKey {")
+        .nth(1)
+        .expect("DataKey declaration")
+        .split('}')
+        .next()
+        .expect("DataKey variants");
+    let variants: std::vec::Vec<_> = declaration
+        .lines()
+        .filter_map(|line| line.trim().strip_suffix(','))
+        .filter(|name| {
+            !name.is_empty()
+                && name
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || character == '_')
+        })
+        .collect();
+
+    assert!(
+        variants.starts_with(&[
+            "Owner",
+            "PendingOwner",
+            "Agents",
+            "Policy",
+            "Allowlist",
+            "SpendState",
+        ]),
+        "existing DataKey variants must keep their names and order"
+    );
+}
+
 struct Setup<'a> {
     env: Env,
     client: BridleContractClient<'a>,
@@ -246,6 +279,108 @@ fn rejects_spend_naming_a_different_token_than_the_policy() {
         .check_and_record_spend(&s.agent, &s.destination, &other_token, &1);
 
     assert_eq!(outcome, SpendOutcome::Rejected(RejectReason::WrongToken));
+}
+
+/// Deploys and initializes a contract like [`setup`], but governs either a
+/// native Stellar Asset Contract or a plain contract address, and returns
+/// the setup plus a second token address of the other kind.
+fn setup_with_token_pair(governed_is_native: bool) -> (Setup<'static>, Address) {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().set_timestamp(10 * DAY);
+
+    let contract_id = env.register(BridleContract, ());
+    let client = BridleContractClient::new(&env, &contract_id);
+
+    let owner = Address::generate(&env);
+    let agent = Address::generate(&env);
+    let destination = Address::generate(&env);
+
+    let native_token = env
+        .register_stellar_asset_contract_v2(owner.clone())
+        .address();
+    let contract_token = Address::generate(&env);
+
+    let (governed, wrong) = if governed_is_native {
+        (native_token, contract_token)
+    } else {
+        (contract_token, native_token)
+    };
+
+    client.initialize(&owner, &agent, &governed, &1_000, &300);
+    client.add_allowlist_entry(&destination, &symbol_short!("compute"));
+
+    (
+        Setup {
+            env,
+            client,
+            owner,
+            agent,
+            token: governed,
+            destination,
+        },
+        wrong,
+    )
+}
+
+#[test]
+fn rejects_wrong_token_for_native_and_contract_address_tokens() {
+    for governed_is_native in [true, false] {
+        let (s, wrong_token) = setup_with_token_pair(governed_is_native);
+
+        // Move the counter off zero so any accidental write would show up.
+        let approved = s
+            .client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &100);
+        assert!(matches!(approved, SpendOutcome::Approved(_)));
+        let before = s.client.get_spend_status();
+        assert_eq!(before.spent_today, 100);
+
+        // Preview rejects the wrong token and leaves state untouched.
+        let preview = s
+            .client
+            .preview_spend(&s.agent, &s.destination, &wrong_token, &50);
+        assert_eq!(preview, SpendOutcome::Rejected(RejectReason::WrongToken));
+        let after_preview = s.client.get_spend_status();
+        assert_eq!(after_preview.spent_today, before.spent_today);
+        assert_eq!(after_preview.period_start, before.period_start);
+
+        // The real spend rejects it the same way and does not move the counter.
+        let outcome = s
+            .client
+            .check_and_record_spend(&s.agent, &s.destination, &wrong_token, &50);
+        assert_eq!(outcome, SpendOutcome::Rejected(RejectReason::WrongToken));
+        let after_spend = s.client.get_spend_status();
+        assert_eq!(after_spend.spent_today, before.spent_today);
+        assert_eq!(after_spend.period_start, before.period_start);
+    }
+}
+
+#[test]
+fn kill_switch_takes_priority_over_wrong_token() {
+    for governed_is_native in [true, false] {
+        let (s, wrong_token) = setup_with_token_pair(governed_is_native);
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &100);
+        let before = s.client.get_spend_status();
+
+        s.client.set_kill_switch(&true);
+
+        // Kill switch is checked before the token, so a wrong token while
+        // the switch is on reports KillSwitchActive, for preview and spend.
+        assert_eq!(
+            s.client
+                .preview_spend(&s.agent, &s.destination, &wrong_token, &50),
+            SpendOutcome::Rejected(RejectReason::KillSwitchActive)
+        );
+        assert_eq!(
+            s.client
+                .check_and_record_spend(&s.agent, &s.destination, &wrong_token, &50),
+            SpendOutcome::Rejected(RejectReason::KillSwitchActive)
+        );
+        let after = s.client.get_spend_status();
+        assert_eq!(after.spent_today, before.spent_today);
+    }
 }
 
 #[test]

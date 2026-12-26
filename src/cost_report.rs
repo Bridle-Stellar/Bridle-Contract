@@ -48,9 +48,11 @@ fn measure(n_allow: u32, n_agents: u32) -> std::vec::Vec<Measured> {
     client.initialize(&owner, &first_agent, &token, &1_000_000, &1_000);
 
     let mut last_agent = first_agent;
+    client.set_agent_daily_cap(&last_agent, &500_000);
     for _ in 1..n_agents {
         last_agent = Address::generate(&env);
         client.add_agent(&last_agent);
+        client.set_agent_daily_cap(&last_agent, &500_000);
     }
     let mut last_dest = Address::generate(&env);
     for _ in 0..n_allow {

@@ -80,6 +80,23 @@ pub struct DailyCapUpdated {
     pub new_cap: i128,
 }
 
+/// The owner set or updated a per-agent daily spend cap.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentDailyCapUpdated {
+    #[topic]
+    pub agent: Address,
+    pub new_cap: i128,
+}
+
+/// The owner cleared a per-agent daily spend cap.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AgentDailyCapCleared {
+    #[topic]
+    pub agent: Address,
+}
+
 /// The owner changed the per-call maximum.
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -278,6 +295,21 @@ pub fn spend_rejected(
 
 pub fn daily_cap_updated(env: &soroban_sdk::Env, new_cap: i128) {
     DailyCapUpdated { new_cap }.publish(env);
+}
+
+pub fn agent_daily_cap_updated(env: &soroban_sdk::Env, agent: &Address, new_cap: i128) {
+    AgentDailyCapUpdated {
+        agent: agent.clone(),
+        new_cap,
+    }
+    .publish(env);
+}
+
+pub fn agent_daily_cap_cleared(env: &soroban_sdk::Env, agent: &Address) {
+    AgentDailyCapCleared {
+        agent: agent.clone(),
+    }
+    .publish(env);
 }
 
 pub fn per_call_max_updated(env: &soroban_sdk::Env, new_max: i128) {

@@ -36,10 +36,12 @@
 //!   so a contract in daily use is extended about twice a month rather
 //!   than on every spend.
 
-use soroban_sdk::{contracttype, panic_with_error, Address, Env, Symbol, Vec};
+use soroban_sdk::{contracttype, panic_with_error, Address, Env, Map, Symbol, Vec};
 
 use crate::errors::Error;
 
+/// Persistent storage key names are part of the on-chain data layout.
+/// Never rename or reorder existing variants; append new keys at the end.
 #[contracttype]
 pub enum DataKey {
     /// The human who controls policy. Set once in `initialize`, changed

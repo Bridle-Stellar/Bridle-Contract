@@ -6,7 +6,7 @@
 
 use soroban_sdk::{contracttype, Address};
 
-use crate::storage::SpendState;
+use crate::storage::{CapMode, RollingSpendState, SpendState};
 
 /// One calendar day, in seconds. Bridle's daily cap resets on UTC calendar
 /// days rather than a rolling 24h window from each call — a calendar day
@@ -19,13 +19,6 @@ pub const SECONDS_PER_DAY: u64 = 86_400;
 /// Start-of-day (00:00:00 UTC) timestamp for the day containing `ts`.
 pub fn day_start(ts: u64) -> u64 {
     (ts / SECONDS_PER_DAY) * SECONDS_PER_DAY
-}
-
-/// Remaining budget after `spent_today`. Uses checked subtraction (defensive
-/// arithmetic review): under enforced invariants (`daily_cap > 0`,
-/// `spent_today >= 0`) this cannot underflow.
-pub fn remaining_budget(daily_cap: i128, spent_today: i128) -> i128 {
-    daily_cap.checked_sub(spent_today).unwrap_or(i128::MIN)
 }
 
 /// Returns the spend state to evaluate a request against *right now*,
@@ -44,6 +37,38 @@ pub fn effective_spend_state(now: u64, stored: &SpendState) -> SpendState {
             spent_today: 0,
         }
     }
+}
+
+/// Sum approved spends in the inclusive rolling 24-hour window ending now.
+pub fn effective_rolling_spend(now: u64, stored: &RollingSpendState) -> i128 {
+    stored
+        .buckets
+        .iter()
+        .filter(|bucket| now.saturating_sub(bucket.timestamp) < SECONDS_PER_DAY)
+        .fold(0, |total, bucket| total.saturating_add(bucket.amount))
+}
+
+/// Drop expired buckets and append an approved spend, keeping bounded storage.
+pub fn record_rolling_spend(
+    now: u64,
+    stored: &RollingSpendState,
+    amount: i128,
+    env: &soroban_sdk::Env,
+) -> RollingSpendState {
+    let mut buckets = soroban_sdk::Vec::new(env);
+    for bucket in stored.buckets.iter() {
+        if now.saturating_sub(bucket.timestamp) < SECONDS_PER_DAY {
+            buckets.push_back(bucket);
+        }
+    }
+    if buckets.len() >= crate::storage::MAX_ROLLING_BUCKETS {
+        buckets.remove(0);
+    }
+    buckets.push_back(crate::storage::SpendBucket {
+        timestamp: now,
+        amount,
+    });
+    RollingSpendState { buckets }
 }
 
 /// Why `check_and_record_spend` declined a request. This is a normal,
@@ -71,9 +96,6 @@ pub enum RejectReason {
     ExceedsAgentDailyCap,
     /// `amount` would push today's cumulative spend over the daily cap.
     ExceedsDailyCap,
-    /// The owner paused this agent with `set_agent_paused`. Other agents
-    /// are unaffected.
-    AgentPaused,
 }
 
 /// Details of a spend that passed every check.
@@ -109,14 +131,7 @@ pub struct PolicySnapshot {
     pub per_call_max: i128,
     pub kill_switch: bool,
     pub allowlist: soroban_sdk::Vec<crate::storage::AllowlistEntry>,
-    /// Ledgers a loosening change waits before it can be applied; 0 means
-    /// loosening applies immediately.
-    pub loosen_delay_ledgers: u32,
-    /// Loosening changes that are queued and not yet applied.
-    pub pending_changes: soroban_sdk::Vec<crate::storage::PendingChange>,
-    /// The address that can stop spending but never loosen anything, if
-    /// one is set.
-    pub guardian: Option<Address>,
+    pub cap_mode: CapMode,
 }
 
 /// Public snapshot of the current spend period, for dashboards.

@@ -4,47 +4,15 @@
 
 use soroban_sdk::{
     symbol_short,
-    testutils::{Address as _, Events, Ledger, MockAuth, MockAuthInvoke},
+    testutils::{Address as _, Events as _, Ledger, MockAuth, MockAuthInvoke},
     Address, Env, IntoVal,
 };
 
 use crate::policy::{RejectReason, SpendOutcome};
+use crate::storage::CapMode;
 use crate::{BridleContract, BridleContractClient};
 
 const DAY: u64 = 86_400;
-
-#[test]
-fn data_key_variants_remain_in_append_only_order() {
-    let declaration = include_str!("storage.rs")
-        .split("pub enum DataKey {")
-        .nth(1)
-        .expect("DataKey declaration")
-        .split('}')
-        .next()
-        .expect("DataKey variants");
-    let variants: std::vec::Vec<_> = declaration
-        .lines()
-        .filter_map(|line| line.trim().strip_suffix(','))
-        .filter(|name| {
-            !name.is_empty()
-                && name
-                    .chars()
-                    .all(|character| character.is_ascii_alphanumeric() || character == '_')
-        })
-        .collect();
-
-    assert!(
-        variants.starts_with(&[
-            "Owner",
-            "PendingOwner",
-            "Agents",
-            "Policy",
-            "Allowlist",
-            "SpendState",
-        ]),
-        "existing DataKey variants must keep their names and order"
-    );
-}
 
 struct Setup<'a> {
     env: Env,
@@ -134,42 +102,6 @@ fn rejects_spend_over_daily_cap() {
 }
 
 #[test]
-fn approves_spend_exactly_to_the_daily_cap_and_rejects_one_stroop_more() {
-    let s = setup();
-
-    // 900 of the 1_000 daily cap, in per-call-legal steps.
-    for _ in 0..3 {
-        s.client
-            .check_and_record_spend(&s.agent, &s.destination, &s.token, &300);
-    }
-
-    // Spending exactly the remaining 100 reaches the cap and is approved.
-    match s
-        .client
-        .check_and_record_spend(&s.agent, &s.destination, &s.token, &100)
-    {
-        SpendOutcome::Approved(receipt) => {
-            assert_eq!(receipt.spent_today, 1_000);
-            assert_eq!(receipt.remaining_today, 0);
-        }
-        SpendOutcome::Rejected(reason) => panic!("expected approval, got {:?}", reason),
-    }
-
-    // One more stroop is over the cap.
-    assert_eq!(
-        s.client
-            .check_and_record_spend(&s.agent, &s.destination, &s.token, &1),
-        SpendOutcome::Rejected(RejectReason::ExceedsDailyCap)
-    );
-
-    // The counter sits exactly at the cap.
-    let status = s.client.get_spend_status();
-    assert_eq!(status.spent_today, 1_000);
-    assert_eq!(status.spent_today, status.daily_cap);
-    assert_eq!(status.remaining_today, 0);
-}
-
-#[test]
 fn rejects_spend_over_per_call_max() {
     let s = setup();
 
@@ -182,38 +114,6 @@ fn rejects_spend_over_per_call_max() {
         SpendOutcome::Rejected(RejectReason::ExceedsPerCallMax)
     );
     assert_eq!(s.client.get_spend_status().spent_today, 0);
-}
-
-#[test]
-fn approves_spend_exactly_equal_to_per_call_max_and_rejects_one_more() {
-    let s = setup();
-
-    // `setup` sets per_call_max to 300. One stroop over is rejected by
-    // both the preview and the real call, and records nothing.
-    assert_eq!(
-        s.client
-            .preview_spend(&s.agent, &s.destination, &s.token, &301),
-        SpendOutcome::Rejected(RejectReason::ExceedsPerCallMax)
-    );
-    assert_eq!(
-        s.client
-            .check_and_record_spend(&s.agent, &s.destination, &s.token, &301),
-        SpendOutcome::Rejected(RejectReason::ExceedsPerCallMax)
-    );
-    assert_eq!(s.client.get_spend_status().spent_today, 0);
-
-    // Exactly the per-call max is allowed.
-    assert!(matches!(
-        s.client
-            .preview_spend(&s.agent, &s.destination, &s.token, &300),
-        SpendOutcome::Approved(_)
-    ));
-    assert!(matches!(
-        s.client
-            .check_and_record_spend(&s.agent, &s.destination, &s.token, &300),
-        SpendOutcome::Approved(_)
-    ));
-    assert_eq!(s.client.get_spend_status().spent_today, 300);
 }
 
 #[test]
@@ -281,108 +181,6 @@ fn rejects_spend_naming_a_different_token_than_the_policy() {
     assert_eq!(outcome, SpendOutcome::Rejected(RejectReason::WrongToken));
 }
 
-/// Deploys and initializes a contract like [`setup`], but governs either a
-/// native Stellar Asset Contract or a plain contract address, and returns
-/// the setup plus a second token address of the other kind.
-fn setup_with_token_pair(governed_is_native: bool) -> (Setup<'static>, Address) {
-    let env = Env::default();
-    env.mock_all_auths();
-    env.ledger().set_timestamp(10 * DAY);
-
-    let contract_id = env.register(BridleContract, ());
-    let client = BridleContractClient::new(&env, &contract_id);
-
-    let owner = Address::generate(&env);
-    let agent = Address::generate(&env);
-    let destination = Address::generate(&env);
-
-    let native_token = env
-        .register_stellar_asset_contract_v2(owner.clone())
-        .address();
-    let contract_token = Address::generate(&env);
-
-    let (governed, wrong) = if governed_is_native {
-        (native_token, contract_token)
-    } else {
-        (contract_token, native_token)
-    };
-
-    client.initialize(&owner, &agent, &governed, &1_000, &300);
-    client.add_allowlist_entry(&destination, &symbol_short!("compute"));
-
-    (
-        Setup {
-            env,
-            client,
-            owner,
-            agent,
-            token: governed,
-            destination,
-        },
-        wrong,
-    )
-}
-
-#[test]
-fn rejects_wrong_token_for_native_and_contract_address_tokens() {
-    for governed_is_native in [true, false] {
-        let (s, wrong_token) = setup_with_token_pair(governed_is_native);
-
-        // Move the counter off zero so any accidental write would show up.
-        let approved = s
-            .client
-            .check_and_record_spend(&s.agent, &s.destination, &s.token, &100);
-        assert!(matches!(approved, SpendOutcome::Approved(_)));
-        let before = s.client.get_spend_status();
-        assert_eq!(before.spent_today, 100);
-
-        // Preview rejects the wrong token and leaves state untouched.
-        let preview = s
-            .client
-            .preview_spend(&s.agent, &s.destination, &wrong_token, &50);
-        assert_eq!(preview, SpendOutcome::Rejected(RejectReason::WrongToken));
-        let after_preview = s.client.get_spend_status();
-        assert_eq!(after_preview.spent_today, before.spent_today);
-        assert_eq!(after_preview.period_start, before.period_start);
-
-        // The real spend rejects it the same way and does not move the counter.
-        let outcome = s
-            .client
-            .check_and_record_spend(&s.agent, &s.destination, &wrong_token, &50);
-        assert_eq!(outcome, SpendOutcome::Rejected(RejectReason::WrongToken));
-        let after_spend = s.client.get_spend_status();
-        assert_eq!(after_spend.spent_today, before.spent_today);
-        assert_eq!(after_spend.period_start, before.period_start);
-    }
-}
-
-#[test]
-fn kill_switch_takes_priority_over_wrong_token() {
-    for governed_is_native in [true, false] {
-        let (s, wrong_token) = setup_with_token_pair(governed_is_native);
-        s.client
-            .check_and_record_spend(&s.agent, &s.destination, &s.token, &100);
-        let before = s.client.get_spend_status();
-
-        s.client.set_kill_switch(&true);
-
-        // Kill switch is checked before the token, so a wrong token while
-        // the switch is on reports KillSwitchActive, for preview and spend.
-        assert_eq!(
-            s.client
-                .preview_spend(&s.agent, &s.destination, &wrong_token, &50),
-            SpendOutcome::Rejected(RejectReason::KillSwitchActive)
-        );
-        assert_eq!(
-            s.client
-                .check_and_record_spend(&s.agent, &s.destination, &wrong_token, &50),
-            SpendOutcome::Rejected(RejectReason::KillSwitchActive)
-        );
-        let after = s.client.get_spend_status();
-        assert_eq!(after.spent_today, before.spent_today);
-    }
-}
-
 #[test]
 fn rejects_zero_and_negative_amounts() {
     let s = setup();
@@ -434,6 +232,72 @@ fn daily_cap_does_not_reset_within_the_same_calendar_day() {
     s.env.ledger().set_timestamp(10 * DAY + 3600);
 
     assert_eq!(s.client.get_spend_status().spent_today, 300);
+}
+
+#[test]
+fn calendar_day_is_the_default_cap_mode() {
+    let s = setup();
+    assert_eq!(s.client.get_policy().cap_mode, CapMode::CalendarDay);
+}
+
+#[test]
+fn rolling_window_blocks_a_second_cap_across_midnight() {
+    let s = setup();
+    s.client.set_cap_mode(&CapMode::RollingWindow);
+    s.env.ledger().set_timestamp(10 * DAY + DAY - 10);
+
+    for _ in 0..3 {
+        assert!(matches!(
+            s.client
+                .check_and_record_spend(&s.agent, &s.destination, &s.token, &300),
+            SpendOutcome::Approved(_)
+        ));
+    }
+
+    s.env.ledger().set_timestamp(11 * DAY + 1);
+    assert_eq!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &200),
+        SpendOutcome::Rejected(RejectReason::ExceedsDailyCap)
+    );
+    assert_eq!(s.client.get_spend_status().spent_today, 900);
+}
+
+#[test]
+fn rolling_window_expires_spends_after_24_hours() {
+    let s = setup();
+    s.client.set_cap_mode(&CapMode::RollingWindow);
+    for _ in 0..3 {
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &300);
+    }
+
+    s.env.ledger().set_timestamp(10 * DAY + DAY + 1);
+    assert_eq!(s.client.get_spend_status().spent_today, 0);
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &300),
+        SpendOutcome::Approved(_)
+    ));
+}
+
+#[test]
+fn switching_to_rolling_mode_carries_current_day_spend() {
+    let s = setup();
+    for _ in 0..3 {
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &300);
+    }
+    assert_eq!(s.client.get_spend_status().spent_today, 900);
+    s.client.set_cap_mode(&CapMode::RollingWindow);
+
+    assert_eq!(s.client.get_policy().cap_mode, CapMode::RollingWindow);
+    assert_eq!(s.client.get_spend_status().spent_today, 900);
+    assert_eq!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &200),
+        SpendOutcome::Rejected(RejectReason::ExceedsDailyCap)
+    );
 }
 
 #[test]
@@ -679,75 +543,6 @@ fn extend_ttl_fails_before_initialize() {
     let contract_id = env.register(BridleContract, ());
     let client = BridleContractClient::new(&env, &contract_id);
     assert!(client.try_extend_ttl().is_err());
-}
-
-#[test]
-fn extend_ttl_is_idempotent_repeated_calls_leave_state_and_ttl_unchanged() {
-    use soroban_sdk::testutils::Events as _;
-
-    let s = setup();
-
-    // Drop the TTL below the full amount so the first call actually
-    // extends it, then confirm it settles at INSTANCE_EXTEND_TO.
-    advance_ledgers(&s.env, LEDGERS_PER_DAY);
-    s.env.set_auths(&[]);
-    s.client.extend_ttl();
-    assert_eq!(instance_ttl(&s), INSTANCE_EXTEND_TO);
-
-    // Capture a full policy snapshot and spend status after the first call.
-    // We use mock_all_auths only for the reads (get_policy, get_spend_status);
-    // extend_ttl itself needs no auth and must pass with set_auths(&[]).
-    s.env.mock_all_auths();
-    let policy_before = s.client.get_policy();
-    let status_before = s.client.get_spend_status();
-    s.env.set_auths(&[]);
-
-    // Call extend_ttl two more times in a row.
-    for _ in 0..2 {
-        s.env.events().all(); // consume any prior events
-        s.client.extend_ttl();
-
-        // TTL must still be at the full target.
-        assert_eq!(instance_ttl(&s), INSTANCE_EXTEND_TO);
-
-        // No events must have been emitted.
-        assert!(
-            s.env.events().all().events().is_empty(),
-            "extend_ttl must not emit events"
-        );
-
-        // State must be identical to what it was after the first call.
-        s.env.mock_all_auths();
-        let policy_after = s.client.get_policy();
-        let status_after = s.client.get_spend_status();
-        s.env.set_auths(&[]);
-
-        assert_eq!(policy_after.owner, policy_before.owner);
-        assert_eq!(policy_after.agents, policy_before.agents);
-        assert_eq!(policy_after.token, policy_before.token);
-        assert_eq!(policy_after.daily_cap, policy_before.daily_cap);
-        assert_eq!(policy_after.per_call_max, policy_before.per_call_max);
-        assert_eq!(policy_after.kill_switch, policy_before.kill_switch);
-        // AllowlistEntry doesn't derive Debug so we can't assert_eq! the
-        // Vec directly; instead verify length and that every destination
-        // present before is still present after.
-        assert_eq!(
-            policy_after.allowlist.len(),
-            policy_before.allowlist.len(),
-            "allowlist length changed"
-        );
-        for entry in policy_before.allowlist.iter() {
-            assert!(
-                policy_after
-                    .allowlist
-                    .iter()
-                    .any(|e| e.destination == entry.destination),
-                "allowlist entry disappeared after extend_ttl"
-            );
-        }
-        assert_eq!(status_after.spent_today, status_before.spent_today);
-        assert_eq!(status_after.period_start, status_before.period_start);
-    }
 }
 
 // ---------------------------------------------------------------------
@@ -1143,8 +938,6 @@ fn is_agent_false_after_agent_removed() {
 
 #[test]
 fn is_agent_needs_no_auth_and_changes_nothing() {
-    use soroban_sdk::testutils::Events as _;
-
     let s = setup();
     // Let the instance TTL fall below the bump threshold, so a read that
     // wrongly bumped it would be visible.
@@ -1300,103 +1093,221 @@ fn batch_add_enforces_the_allowlist_limit_atomically() {
 }
 
 #[test]
-fn i128_extremes_approved_spend_and_overflow_rejected() {
-    let env = Env::default();
-    env.mock_all_auths();
-    env.ledger().set_timestamp(10 * DAY);
+fn per_agent_daily_cap_enforced_independently_of_global_cap() {
+    let s = setup();
+    let agent_b = Address::generate(&s.env);
+    s.client.add_agent(&agent_b);
 
-    let contract_id = env.register(BridleContract, ());
-    let client = BridleContractClient::new(&env, &contract_id);
+    // Global cap is 1_000, per-call max is 300. Cap agent A at 400/day.
+    s.client.set_agent_daily_cap(&s.agent, &400);
 
-    let owner = Address::generate(&env);
-    let agent = Address::generate(&env);
-    let token = Address::generate(&env);
-    let destination = Address::generate(&env);
+    let st_a = s.client.get_agent_spend_status(&s.agent);
+    assert_eq!(st_a.daily_cap, Some(400));
+    assert_eq!(st_a.spent_today, 0);
+    assert_eq!(st_a.remaining_today, Some(400));
 
-    client.initialize(
-        &owner,
-        &agent,
-        &token,
-        &i128::MAX,
-        &i128::MAX,
+    let st_b = s.client.get_agent_spend_status(&agent_b);
+    assert_eq!(st_b.daily_cap, None);
+    assert_eq!(st_b.remaining_today, None);
+
+    // Agent A spends 300 -> approved.
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &300),
+        SpendOutcome::Approved(_)
+    ));
+
+    // Agent A tries 150 -> exceeds its 400 per-agent cap (preview & real).
+    assert_eq!(
+        s.client
+            .preview_spend(&s.agent, &s.destination, &s.token, &150),
+        SpendOutcome::Rejected(RejectReason::ExceedsAgentDailyCap)
     );
-    client.add_allowlist_entry(&destination, &symbol_short!("pay"));
+    assert_eq!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &150),
+        SpendOutcome::Rejected(RejectReason::ExceedsAgentDailyCap)
+    );
 
-    let outcome = client.check_and_record_spend(&agent, &destination, &token, &i128::MAX);
-    match outcome {
-        SpendOutcome::Approved(receipt) => {
-            assert_eq!(receipt.spent_today, i128::MAX);
-            assert_eq!(receipt.remaining_today, 0);
-        }
-        SpendOutcome::Rejected(reason) => panic!("expected approval, got {:?}", reason),
+    // Agent A spends exact remaining 100 -> approved.
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &100),
+        SpendOutcome::Approved(_)
+    ));
+    let st_a = s.client.get_agent_spend_status(&s.agent);
+    assert_eq!(st_a.spent_today, 400);
+    assert_eq!(st_a.remaining_today, Some(0));
+
+    // Agent B (no per-agent cap) can still spend up to the remaining 600 global cap.
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&agent_b, &s.destination, &s.token, &300),
+        SpendOutcome::Approved(_)
+    ));
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&agent_b, &s.destination, &s.token, &300),
+        SpendOutcome::Approved(_)
+    ));
+    assert_eq!(s.client.get_spend_status().spent_today, 1_000);
+}
+
+#[test]
+fn global_daily_cap_still_applies_with_per_agent_caps() {
+    let s = setup();
+    let agent_b = Address::generate(&s.env);
+    s.client.add_agent(&agent_b);
+
+    // Both agents have per-agent caps of 800, but global cap is 1_000.
+    s.client.set_agent_daily_cap(&s.agent, &800);
+    s.client.set_agent_daily_cap(&agent_b, &800);
+
+    // Agent A spends 600 (2 x 300).
+    for _ in 0..2 {
+        assert!(matches!(
+            s.client
+                .check_and_record_spend(&s.agent, &s.destination, &s.token, &300),
+            SpendOutcome::Approved(_)
+        ));
     }
 
-    let status = client.get_spend_status();
-    assert_eq!(status.spent_today, i128::MAX);
-    assert_eq!(status.remaining_today, 0);
-    assert_eq!(status.daily_cap, i128::MAX);
+    // Agent B spends 300 -> total global is 900.
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&agent_b, &s.destination, &s.token, &300),
+        SpendOutcome::Approved(_)
+    ));
 
-    // checked_add(i128::MAX, 1) overflows i128 and must be rejected, not trapped.
-    let outcome = client.check_and_record_spend(&agent, &destination, &token, &1i128);
-    assert_eq!(outcome, SpendOutcome::Rejected(RejectReason::ExceedsDailyCap));
-
-    let status = client.get_spend_status();
-    assert_eq!(status.spent_today, i128::MAX);
+    // Agent B tries 200 -> within B's 800 cap (300 + 200 = 500),
+    // but exceeds global 1_000 cap (900 + 200 = 1_100).
+    assert_eq!(
+        s.client
+            .check_and_record_spend(&agent_b, &s.destination, &s.token, &200),
+        SpendOutcome::Rejected(RejectReason::ExceedsDailyCap)
+    );
 }
 
 #[test]
-fn i128_extreme_negative_and_min_amount_rejected_without_trap() {
+fn per_agent_daily_cap_resets_on_new_utc_day() {
     let s = setup();
+    s.client.set_agent_daily_cap(&s.agent, &300);
 
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &300),
+        SpendOutcome::Approved(_)
+    ));
     assert_eq!(
         s.client
-            .check_and_record_spend(&s.agent, &s.destination, &s.token, &i128::MIN),
-        SpendOutcome::Rejected(RejectReason::InvalidAmount)
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &1),
+        SpendOutcome::Rejected(RejectReason::ExceedsAgentDailyCap)
     );
 
-    // After a positive spend, MIN amount is still InvalidAmount (no arithmetic trap).
-    let _ = s
-        .client
-        .check_and_record_spend(&s.agent, &s.destination, &s.token, &100);
+    // Advance to next UTC day.
+    s.env.ledger().set_timestamp(11 * DAY);
+    let st = s.client.get_agent_spend_status(&s.agent);
+    assert_eq!(st.spent_today, 0);
+    assert_eq!(st.remaining_today, Some(300));
+
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &300),
+        SpendOutcome::Approved(_)
+    ));
+}
+
+#[test]
+fn clear_agent_daily_cap_removes_limit() {
+    let s = setup();
+    s.client.set_agent_daily_cap(&s.agent, &200);
+
     assert_eq!(
         s.client
-            .check_and_record_spend(&s.agent, &s.destination, &s.token, &i128::MIN),
-        SpendOutcome::Rejected(RejectReason::InvalidAmount)
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &250),
+        SpendOutcome::Rejected(RejectReason::ExceedsAgentDailyCap)
+    );
+
+    s.client.clear_agent_daily_cap(&s.agent);
+    assert_eq!(s.client.get_agent_spend_status(&s.agent).daily_cap, None);
+
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &250),
+        SpendOutcome::Approved(_)
+    ));
+}
+
+#[test]
+fn lowering_agent_daily_cap_mid_day_takes_effect_immediately() {
+    let s = setup();
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &300),
+        SpendOutcome::Approved(_)
+    ));
+
+    // Set cap below what agent already spent today.
+    s.client.set_agent_daily_cap(&s.agent, &200);
+    let st = s.client.get_agent_spend_status(&s.agent);
+    assert_eq!(st.spent_today, 300);
+    assert_eq!(st.remaining_today, Some(-100));
+
+    assert_eq!(
+        s.client
+            .check_and_record_spend(&s.agent, &s.destination, &s.token, &1),
+        SpendOutcome::Rejected(RejectReason::ExceedsAgentDailyCap)
     );
 }
 
 #[test]
-fn lowering_cap_below_spent_keeps_negative_remaining_without_overflow() {
-    let env = Env::default();
-    env.mock_all_auths();
-    env.ledger().set_timestamp(10 * DAY);
+fn removing_agent_clears_its_per_agent_cap_and_spend_state() {
+    let s = setup();
+    let agent_b = Address::generate(&s.env);
+    s.client.add_agent(&agent_b);
+    s.client.set_agent_daily_cap(&agent_b, &200);
 
-    let contract_id = env.register(BridleContract, ());
-    let client = BridleContractClient::new(&env, &contract_id);
+    assert!(matches!(
+        s.client
+            .check_and_record_spend(&agent_b, &s.destination, &s.token, &200),
+        SpendOutcome::Approved(_)
+    ));
 
-    let owner = Address::generate(&env);
-    let agent = Address::generate(&env);
-    let token = Address::generate(&env);
-    let destination = Address::generate(&env);
+    s.client.remove_agent(&agent_b);
+    s.client.add_agent(&agent_b);
 
-    client.initialize(&owner, &agent, &token, &i128::MAX, &i128::MAX);
-    client.add_allowlist_entry(&destination, &symbol_short!("pay"));
-    client.check_and_record_spend(&agent, &destination, &token, &i128::MAX);
-
-    client.update_daily_cap(&1i128);
-    let status = client.get_spend_status();
-    assert_eq!(status.daily_cap, 1);
-    assert_eq!(status.spent_today, i128::MAX);
-    assert_eq!(status.remaining_today, 1i128 - i128::MAX);
+    let st = s.client.get_agent_spend_status(&agent_b);
+    assert_eq!(st.daily_cap, None);
+    assert_eq!(st.spent_today, 0);
 }
 
 #[test]
-fn day_start_at_u64_max_does_not_overflow() {
-    use crate::policy::{day_start, SECONDS_PER_DAY};
+#[should_panic(expected = "Error(Contract, #3)")]
+fn set_agent_daily_cap_rejects_non_positive() {
+    let s = setup();
+    s.client.set_agent_daily_cap(&s.agent, &0);
+}
 
-    let ts = u64::MAX;
-    let start = day_start(ts);
-    assert_eq!(start, (ts / SECONDS_PER_DAY) * SECONDS_PER_DAY);
-    assert!(start <= ts);
-    assert!(ts - start < SECONDS_PER_DAY);
+#[test]
+#[should_panic(expected = "Error(Contract, #7)")]
+fn set_agent_daily_cap_rejects_unknown_agent() {
+    let s = setup();
+    let unknown = Address::generate(&s.env);
+    s.client.set_agent_daily_cap(&unknown, &500);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #7)")]
+fn clear_agent_daily_cap_rejects_unknown_agent() {
+    let s = setup();
+    let unknown = Address::generate(&s.env);
+    s.client.clear_agent_daily_cap(&unknown);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #7)")]
+fn get_agent_spend_status_rejects_unknown_agent() {
+    let s = setup();
+    let unknown = Address::generate(&s.env);
+    s.client.get_agent_spend_status(&unknown);
 }

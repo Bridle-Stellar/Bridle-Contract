@@ -7,7 +7,6 @@ See the [GLOSSARY.md](docs/GLOSSARY.md) for definitions of key terms.
 If you're new to Soroban and want to see how to approve and block spends, follow this tutorial to get started quickly.
 
 [![CI](https://github.com/Bridle-Stellar/Bridle-Contract/actions/workflows/ci.yml/badge.svg)](https://github.com/Bridle-Stellar/Bridle-Contract/actions/workflows/ci.yml)
-[![Coverage](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FBridle-Stellar%2FBridle-Contract%2Fbadges%2Fcoverage.json)](https://github.com/Bridle-Stellar/Bridle-Contract/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Testnet](https://img.shields.io/badge/testnet-deployed-brightgreen.svg)](docs/DEPLOYMENTS.md)
 [![Status](https://img.shields.io/badge/status-testnet%20only%2C%20unaudited-orange.svg)](docs/THREAT_MODEL.md)
@@ -79,12 +78,6 @@ sequenceDiagram
    This command will attempt to reject a spend of 10 units to the specified recipient.
 5. **Check the results**: After running these commands, check the output to see the results of your transactions.
 
-Need funded testnet accounts first? See the
-[testnet account and faucet walkthrough](docs/TESTNET_ACCOUNTS.md). For a
-full setup recipe, see the [CLI cookbook](docs/COOKBOOK.md), and to read a
-result on an explorer, see
-[Reading a Bridle transaction](docs/READING_A_TRANSACTION.md).
-
 AI agents are starting to pay for things on their own: API calls, data,
 compute, often through pay-per-request protocols like x402. Giving an
 agent a funded wallet is like handing someone your card with no limit.
@@ -154,6 +147,7 @@ commit.
 |---|---|---|---|---|
 | v0.1.0 | — (function absent = 1) | `main` at `8b39b64` (2026-12-04) references this contract | not verified | `CAICNEKY4YT7M2K56RTI47WBFAUE2KZRKHZIYPFPQWGB23DDERZJVUK5` |
 | v0.2.0 | 2 | not yet updated | not yet updated | `CB37KG4IANPFXWKGP47LX5Y64P7PK6YY7IO4I6423E65ETTFRS6APTPU` |
+| working tree | 3 | pending deployment | pending deployment | — |
 
 **On-chain proof:** the contract is deployed on Stellar testnet. The
 contract ID and the transaction hashes for an approved spend, an over-cap
@@ -266,7 +260,8 @@ examples from testnet, is in [docs/INTERFACE.md](docs/INTERFACE.md).
 | `initialize(owner, agent, token, daily_cap, per_call_max)` | owner (once) | Sets up the contract. Kill switch starts off, allowlist starts empty. |
 | `check_and_record_spend(agent, destination, token, amount) -> SpendOutcome` | agent | The only function that evaluates and records a spend. |
 | `preview_spend(agent, destination, token, amount) -> SpendOutcome` | anyone | Same decision as `check_and_record_spend` would make now, with no writes, events or auth. |
-| `get_policy() -> PolicySnapshot` | anyone | Owner, agents, token, caps, kill switch, full allowlist. |
+| `get_policy() -> PolicySnapshot` | anyone | Owner, agents, token, caps, cap mode, kill switch, full allowlist. |
+| `set_cap_mode(mode)` | owner | Selects `CalendarDay` (default) or `RollingWindow` accounting for the global daily cap. |
 | `get_spend_status() -> SpendStatus` | anyone | Today's spend so far and remaining budget. |
 | `version() -> String`, `supported_interface() -> u32` | anyone | Build version and interface revision, for compatibility checks. |
 | `update_daily_cap(new_cap)` | owner | Changes the daily cap. |
@@ -324,24 +319,15 @@ testnet example — see [docs/EVENTS.md](docs/EVENTS.md).
 ## Non-goals
 
 - No UI or dashboard (see [Bridle Frontend](https://github.com/Bridle-Stellar/Bridle-Frontend)).
-  *Reason:* the contract enforces policy; presentation lives in a separate
-  repo. *Revisit if:* the Frontend repo is retired.
 - No relayer/backend service beyond what's needed to exercise the
   contract in tests (see [Bridle Backend](https://github.com/Bridle-Stellar/Bridle-Backend)).
-  *Reason:* off-chain services have a different release and security
-  surface than the contract. *Revisit if:* the Backend repo is retired.
 - No token custody: this contract only *authorizes* — it never holds or
   moves tokens. The relayer performs the actual SEP-41 transfer via the
   standard Soroban token contract once `check_and_record_spend` returns
-  `Approved`. *Reason:* holding funds would enlarge the attack surface of
-  a policy contract. *Revisit if:* an audit concludes in-contract custody
-  is needed for a feature that cannot work otherwise.
+  `Approved`.
 - No multi-owner or organization-hierarchy support in v1 — one owner, a
   small fixed set of agents. Storage is laid out so this could extend
   later without a breaking migration, but it isn't built now.
-  *Reason:* a single owner keeps the auth model small enough to audit.
-  *Revisit if:* users need shared control (for example multisig teams)
-  that a multisig owner account cannot provide.
 
 ## Build & test
 
@@ -372,13 +358,6 @@ cargo build --target wasm32v1-none --release
 The optimized artifact lands at
 `target/wasm32v1-none/release/bridle_contract.wasm`.
 
-Build and open the API docs (every module, including private ones,
-with its summary). CI builds them with warnings denied:
-
-```bash
-RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items --open
-```
-
 ## Deploy to Testnet
 
 A live testnet deployment, with every command and transaction hash, is
@@ -399,8 +378,6 @@ stellar contract deploy \
   --network testnet
 # -> prints the deployed contract's C... address; use it as CONTRACT_ID below.
 ```
-
-Hitting an error? See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
 ## Example CLI invocations
 
@@ -451,9 +428,6 @@ stellar contract invoke --id $CONTRACT_ID --source new_owner --network testnet -
 
 ## Project layout
 
-The [documentation index](docs/README.md) lists every document in `docs/`
-with a one-line description and its audience.
-
 ```
 Cargo.toml
 src/
@@ -466,7 +440,6 @@ src/
   test_props.rs  seeded randomized invariant tests
   cost_report.rs worst-case resource report (ignored by default)
 docs/
-  README.md       index of every document below and who it is for
   INTERFACE.md    exact ScVal encoding of returns, events, errors
   THREAT_MODEL.md actors, trust boundaries, STRIDE, enforced vs recorded
   AUDIT_READINESS.md scope, invariants, limitations, Audit Bank checklist
